@@ -247,6 +247,7 @@ describe("Ticket 1: LCOV end-to-end CLI scan & --json report skeleton", () => {
   it("names missing option values before creating a report, and suggests a typo without enabling it", async () => {
     for (const [argv, expected] of [
       [["--coverage", "--json"], /--coverage.*path/i],
+      [["--html", "--jsno"], /--html.*path/i],
       [["--fail-on"], /--fail-on.*policy/i],
     ] as const) {
       let err = "";

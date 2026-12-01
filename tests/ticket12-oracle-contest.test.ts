@@ -130,7 +130,7 @@ describe("Ticket 12: independent expectations and historical defects", () => {
       },
     });
     expect(code).toBe(1);
-    expect(err).toBe("");
+    expect(err.trim()).toBe("Gate failed: contested (1 oracle contest)");
   });
 
   it("treats an assertion of the rejected historical outcome as an oracle contest", async () => {

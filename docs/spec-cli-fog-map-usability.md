@@ -16,7 +16,7 @@
 
 - 在含源码但没有覆盖率报告的仓库运行扫描，重定向 stdout 或设置 `NO_COLOR=1`，纯文本摘要显示 `Branch —` 对应的缺值标记；提供含有未命中分支记录且分支命中率为零的报告后，同一位置显示 `0%`。标签与标点沿用当前摘要样式。
 - 提供有效的覆盖率报告、缺少变异报告时，覆盖率仍显示实际值，Mutation 显示 `—`。提供有效的变异报告且所有变异体均存活时，Mutation 显示 `0%`。
-- 生成 HTML 的人读摘要在末尾给出实际输出路径。默认路径指向 `.codefog/report.html`；使用 `--root` 指向外部仓库并指定 `--html "reports/my map.html"` 时，从调用目录按提示能找到实际文件。使用 `--json --html <path>` 时，HTML 照常生成，stdout 只包含 JSON。
+- 生成 HTML 的人读摘要在末尾给出实际输出路径。默认路径指向 `.codefog/report.html`；使用 `--root` 指向外部仓库并指定 `--html "reports/my map.html"` 时，从调用目录按提示能找到实际文件。长路径完整输出，可在终端中自然换行。使用 `--json --html <path>` 时，HTML 照常生成，stdout 只包含 JSON。
 
 ### 2. CI 门禁失败时说明原因
 

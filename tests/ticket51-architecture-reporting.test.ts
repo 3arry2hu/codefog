@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vm from "node:vm";
+import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { analyzeRepository } from "../src/analyzer.js";
 import { runCli } from "../src/cli.js";
@@ -93,6 +94,38 @@ describe("Ticket #51: structure and architecture reporting", () => {
     expect(detail).toContain("jumpToLine(5)");
     expect(detail).toContain("<code>dead-code-fog</code>");
     expect(detail).toMatch(/delet|remov/i);
+  });
+
+  it("opens and copies the right findings when the overview filters out architecture entries", async () => {
+    await writeContract();
+    const report = await analyzeRepository({ rootDir, arch: true, knipPath });
+    const architecture = report.findings.find(f => f.tags?.includes("boundary-violation"))!;
+    const code = report.findings.find(f => f.subjectType !== "architecture")!;
+    const findings = [architecture, code, ...report.findings.filter(f => f !== architecture && f !== code)];
+    const dom = new JSDOM(renderHtmlFogMap({ ...report, findings }), { runScripts: "dangerously" });
+    try {
+      const doc = dom.window.document;
+      const row = doc.querySelector<HTMLElement>(".tf-row")!;
+      expect(row.dataset.finding).toBe(code.id);
+      row.querySelector<HTMLButtonElement>(".copy-agent-btn")!.click();
+      const task = row.querySelector("textarea")!.value;
+      expect(task).toContain(code.title);
+      expect(task).toContain(code.acceptanceCheck.command);
+
+      row.click();
+      const detail = doc.querySelector("#l4-finding-detail")!;
+      detail.querySelector<HTMLButtonElement>(".copy-agent-btn")!.click();
+      expect(detail.querySelector("textarea")!.value).toBe(task);
+
+      doc.querySelector<HTMLButtonElement>(".architecture-source[data-finding]")!.click();
+      detail.querySelector<HTMLButtonElement>(".copy-agent-btn")!.click();
+      const architectureTask = detail.querySelector("textarea")!.value;
+      expect(architectureTask).toContain(architecture.id);
+      expect(architectureTask).toContain(architecture.reason);
+      expect(architectureTask).toContain(architecture.acceptanceCheck.command);
+    } finally {
+      dom.window.close();
+    }
   });
 
   it("writes a compact PR section only for new structure or boundary regressions", async () => {

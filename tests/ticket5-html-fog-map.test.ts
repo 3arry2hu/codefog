@@ -116,6 +116,9 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
 
   it("opens only the selected module's files and returns to the full module list", async () => {
     await fs.writeFile(path.join(tmpDir, "README.md"), "# Guide\n\nSee `missing.md`.\n");
+    await fs.copyFile(path.join(tmpDir, "src/utils/math.ts"), path.join(tmpDir, "src/utils/math2.ts"));
+    await fs.appendFile(path.join(tmpDir, "coverage/lcov.info"),
+      "\nSF:src/utils/math2.ts\nFN:1,add\nFNDA:1,add\nDA:1,1\nDA:2,1\nend_of_record\n");
     const dom = await openReport("--docs");
     try {
       const doc = dom.window.document;
@@ -134,9 +137,9 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
       all.querySelector<HTMLElement>('[data-module="src/utils"]')!.click();
       const verified = moduleView.querySelector("details")!;
       expect(verified.open).toBe(false);
-      expect(verified.querySelector("summary")?.textContent).toMatch(/1 verified file/i);
+      expect(verified.querySelector("summary")?.textContent).toMatch(/2 verified files/i);
       verified.querySelector("summary")!.click();
-      verified.querySelector("button")!.click();
+      [...verified.querySelectorAll("button")].find(b => b.textContent === "src/utils/math.ts")!.click();
       expect(doc.querySelector("#l4-file-title")?.textContent).toContain("src/utils/math.ts");
       expect(doc.querySelector("#l4-findings")?.textContent).not.toContain("chargeCard");
 
@@ -145,6 +148,52 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
       expect(readme).toBeDefined();
       readme!.click();
       expect(doc.querySelector("#l4-source-table")?.textContent).toContain("missing.md");
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it("distinguishes a source module named docs from the document module", async () => {
+    await fs.mkdir(path.join(tmpDir, "docs"));
+    await fs.writeFile(path.join(tmpDir, "docs/example.ts"), "export const example = 1;");
+    await fs.writeFile(path.join(tmpDir, "README.md"), "See `missing.md`.");
+    const dom = await openReport("--docs");
+    try {
+      const doc = dom.window.document;
+      const rows = [...doc.querySelectorAll<HTMLElement>('#l1-modules [data-module="docs"]')];
+      expect(rows).toHaveLength(2);
+      const code = rows.find(row => row.querySelector("button")?.textContent?.includes("(code)"))!;
+      const docs = rows.find(row => row.querySelector("button")?.textContent?.includes("(documents)"))!;
+      code.click();
+      const files = doc.querySelector("#l2-files")!;
+      expect(files.textContent).toContain("docs/example.ts");
+      expect(files.textContent).not.toContain("README.md");
+      docs.click();
+      expect(files.textContent).toContain("README.md");
+      expect(files.textContent).not.toContain("docs/example.ts");
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it("opens and copies the selected occurrence when two methods have the same finding ID", async () => {
+    await fs.writeFile(path.join(tmpDir, "src/payments/twins.ts"), [
+      "export class A {", "  run() { return 1; }", "}",
+      "export class B {", "  run() { return 2; }", "}",
+    ].join("\n"));
+    const dom = await openReport();
+    try {
+      const doc = dom.window.document;
+      const rows = [...doc.querySelectorAll<HTMLElement>('.tf-row[data-file="src/payments/twins.ts"]')];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.dataset.finding).toBe(rows[1]!.dataset.finding);
+      rows[1]!.querySelector("button")!.click();
+      const task = rows[1]!.querySelector("textarea")!.value;
+      rows[1]!.click();
+      const detail = doc.querySelector("#l4-finding-detail")!;
+      detail.querySelector("button")!.click();
+      expect(detail.querySelector("textarea")!.value).toBe(task);
+      expect(doc.querySelectorAll("#l4-findings .active")).toHaveLength(1);
     } finally {
       dom.window.close();
     }
