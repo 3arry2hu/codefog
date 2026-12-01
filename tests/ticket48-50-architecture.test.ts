@@ -204,7 +204,11 @@ describe("Architecture Contract gates", () => {
     const violations = report.architecture!.boundaryViolations;
     expect(violations.map(({ kind }) => kind)).toEqual(["rule", "public-entry"]);
     expect(report.findings).toContainEqual(expect.objectContaining({ reason: expect.stringContaining("Use the service layer.") }));
-    expect((await cli(root, "--json", "--fail-on", "returned,arch-violation")).code).toBe(1);
+    const combo = await cli(root, "--json", "--fail-on", "any-fog,arch-violation,returned");
+    expect(combo.code).toBe(1);
+    expect(combo.stderr.split("\n").filter(line => line.startsWith("Gate failed:"))).toEqual([
+      "Gate failed: arch-violation (2 active boundary violations)",
+    ]);
 
     await write(root, ".codefog/architecture.json", JSON.stringify({
       ...config,

@@ -73,7 +73,13 @@ Run it at the root of any Git repository. No global install is needed:
 npx @barryzhu/codefog
 ```
 
-This auto-detects coverage and mutation reports, prints a summary, and writes the interactive Fog Map to `.codefog/report.html`. Source files missing from the coverage report count as `fog`. When no report is found, or the report is older than the code, codefog prints a warning with the command to regenerate it. Add `--docs` to check your Markdown as well:
+This auto-detects coverage reports, prints a summary, and writes the interactive Fog Map to `.codefog/report.html`. Source files missing from the coverage report count as `fog`. When no report is found, or the report is older than the code, codefog prints a warning with the command to regenerate it. To include mutation results, pass the report path with `--mutation-report` (alias `--stryker`):
+
+```bash
+npx @barryzhu/codefog --mutation-report reports/mutation/mutation.json
+```
+
+Add `--docs` to check your Markdown as well:
 
 ```bash
 npx @barryzhu/codefog --docs --open
@@ -271,7 +277,7 @@ The full guide with prompt templates is in [`docs/ai-skill-guide.md`](./docs/ai-
 | Option | Description | Default |
 | :--- | :--- | :--- |
 | `--coverage <path>` | Coverage file(s): LCOV, Go `coverprofile`, JaCoCo XML. Repeatable or comma-separated. Alias: `--lcov` | auto-detected |
-| `--mutation-report <path>` | Stryker JSON, PITest XML or `cargo-mutants` JSON. Alias: `--stryker` | auto-detected |
+| `--mutation-report <path>` | Stryker JSON, PITest XML or `cargo-mutants` JSON. Alias: `--stryker` | omitted |
 | `--expectations <path>` | Independent expectation manifest | `oracles/expectations.json` if present |
 | `--defects <path>` | Historical defect manifest | `oracles/defects.json` if present |
 | `--docs` | Scan Markdown and AI instruction files for Doc Claims | off |

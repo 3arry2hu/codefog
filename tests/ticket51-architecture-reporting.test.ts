@@ -142,9 +142,10 @@ describe("Ticket #51: structure and architecture reporting", () => {
     const plain = await summary(false, false);
     const enabled = await summary(false, true);
     const colored = stripAnsi(await summary(true, true));
-    const archLine = enabled.trimEnd().split("\n").at(-1)!;
+    const archLine = enabled.split("\n").find(line => line.startsWith("Architecture:"))!;
     expect(archLine).toMatch(/^Architecture: Violations=0 Cycles=0 UnstableHubs=0 ImplicitCoupling=0 Propagation=[\d.]+%$/);
-    expect(enabled).toBe(plain + archLine + "\n");
+    expect(enabled.replace(archLine + "\n", "")).toBe(plain);
+    expect(enabled.trimEnd().split("\n").at(-1)).toBe(`Fog Map: ${path.join(rootDir, ".codefog", "report.html")}`);
     expect(colored).toContain(archLine);
     expect(colored.split("\n").every((line) => [...line].length <= TERMINAL_MAX_COLUMNS)).toBe(true);
   });

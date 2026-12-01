@@ -79,9 +79,25 @@ describe("Ticket 42: colored terminal summary on TTY only", () => {
     const report = JSON.parse(json.out) as CodefogReport;
     report.repository.generatedAt = "";
     expect(plain.out).not.toContain(ESC);
-    expect(plain.out).toBe(formatLevel1Summary(report));
+    const reportPath = path.join(tmpDir, ".codefog", "report.html");
+    expect(plain.out).toBe(formatLevel1Summary(report, reportPath));
+    expect(plain.out).toContain("Line — | Branch — | Checked — | Mutation — | Pseudo-tested: —");
+    expect(plain.out.trimEnd().endsWith(reportPath)).toBe(true);
     const explicitOff = await run(["--root", tmpDir], false);
     expect(explicitOff.out).toBe(plain.out);
+  });
+
+  it("shows measured zero coverage and links to the actual custom HTML from the calling directory", async () => {
+    await fs.writeFile(path.join(tmpDir, "zero.info"), [
+      "SF:src/math.ts", "DA:5,0", "DA:6,0", "BRDA:6,0,0,0", "BRDA:6,0,1,0", "end_of_record",
+    ].join("\n"));
+    const htmlPath = "reports/my fog map.html";
+    const { out, code } = await run(["--root", tmpDir, "--coverage=zero.info", "--html", htmlPath]);
+    expect(code).toBe(0);
+    expect(out).toContain("Line 0% | Branch 0% | Checked 0% | Mutation — | Pseudo-tested: 0");
+    const shown = out.trimEnd().split("\n").at(-1)!.replace(/^Fog Map: /, "");
+    expect(path.resolve(shown)).toBe(path.join(tmpDir, htmlPath));
+    expect(await fs.readFile(shown, "utf8")).toContain("<!DOCTYPE html>");
   });
 
   it("--json output is the same with and without color", async () => {

@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as os from "node:os";
+import { JSDOM } from "jsdom";
 import { runCli } from "../src/cli.js";
 
 describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.codefog/report.html)", () => {
@@ -104,7 +105,85 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
     expect(html).toContain("npx @barryzhu/codefog verify");
   });
 
-  it("produces report.html byte-identical to main when neither --docs nor external reports are passed", async () => {
+  async function openReport(...args: string[]) {
+    const code = await runCli(["--root", tmpDir, "--fail-on", "none", ...args], {
+      stdout: () => {}, stderr: () => {},
+    });
+    expect(code).toBe(0);
+    // Only execute reports generated from this test's controlled fixture.
+    return JSDOM.fromFile(path.join(tmpDir, ".codefog", "report.html"), { runScripts: "dangerously" });
+  }
+
+  it("opens only the selected module's files and returns to the full module list", async () => {
+    await fs.writeFile(path.join(tmpDir, "README.md"), "# Guide\n\nSee `missing.md`.\n");
+    const dom = await openReport("--docs");
+    try {
+      const doc = dom.window.document;
+      const select = (module: string) => doc.querySelector<HTMLElement>(`#l1-modules [data-module="${module}"]`)!.click();
+      const moduleView = doc.querySelector("#view-level-2")!;
+      select("src/payments");
+      const file = [...moduleView.querySelectorAll("button")].find(b => b.textContent === "src/payments/charge.ts");
+      expect(file).toBeDefined();
+      expect(moduleView.textContent).not.toContain("src/utils/math.ts");
+      file!.click();
+      expect(doc.querySelector("#l4-file-title")?.textContent).toContain("src/payments/charge.ts");
+
+      doc.querySelector<HTMLButtonElement>('.nav-btn[data-level="2"]')!.click();
+      const all = doc.querySelector<HTMLElement>("#l2-submodules")!;
+      expect(all.closest(".hidden")).toBeNull();
+      all.querySelector<HTMLElement>('[data-module="src/utils"]')!.click();
+      const verified = moduleView.querySelector("details")!;
+      expect(verified.open).toBe(false);
+      expect(verified.querySelector("summary")?.textContent).toMatch(/1 verified file/i);
+      verified.querySelector("summary")!.click();
+      verified.querySelector("button")!.click();
+      expect(doc.querySelector("#l4-file-title")?.textContent).toContain("src/utils/math.ts");
+      expect(doc.querySelector("#l4-findings")?.textContent).not.toContain("chargeCard");
+
+      select("docs");
+      const readme = [...moduleView.querySelectorAll("button")].find(b => b.textContent === "README.md");
+      expect(readme).toBeDefined();
+      readme!.click();
+      expect(doc.querySelector("#l4-source-table")?.textContent).toContain("missing.md");
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it("confirms a completed copy and offers the same task for manual copying on failure", async () => {
+    const dom = await openReport();
+    try {
+      const { document: doc, navigator } = dom.window;
+      const row = doc.querySelector<HTMLElement>(".tf-row")!;
+      const button = row.querySelector("button")!;
+      let copied = "";
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const setClipboard = (value: unknown) => Object.defineProperty(navigator, "clipboard", { value, configurable: true });
+      setClipboard({ writeText: (text: string) => { copied = text; return pending; } });
+      button.click();
+      expect(button.textContent).not.toBe("Copied!");
+      finish();
+      await vi.waitFor(() => expect(button.textContent).toBe("Copied!"));
+      expect(copied).toContain(row.dataset.finding);
+      expect(copied).toContain("**Acceptance Check**:");
+
+      row.click();
+      const detail = doc.querySelector("#l4-finding-detail")!;
+      const detailButton = detail.querySelector("button")!;
+      for (const clipboard of [undefined, { writeText: async () => { throw new Error("Permission denied"); } }]) {
+        setClipboard(clipboard);
+        detailButton.click();
+        await vi.waitFor(() => expect(detail.querySelector("textarea")?.value).toBe(copied));
+        expect(detailButton.textContent).not.toBe("Copied!");
+        expect(detail.querySelectorAll("textarea")).toHaveLength(1);
+      }
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it("omits optional overlays when neither --docs nor external reports are passed", async () => {
     const repoDir = path.join(tmpDir, "tiny-repo");
     await fs.mkdir(path.join(repoDir, "src"), { recursive: true });
     await fs.mkdir(path.join(repoDir, "coverage"), { recursive: true });
@@ -150,7 +229,6 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
     expect(html).not.toContain("externalByLine");
     expect(html).not.toContain("docClaims");
     expect(html).not.toContain("Doc Trust Score");
-    expect(html).toContain('<div class="module-row" data-module="src" onclick="switchLevel(2)">');
     expect(html).toContain(
       "return '<tr class=\"line-' + st + '\"><td class=\"ln-col\" data-ln=\"' + ln + '\">' + ln + '</td><td>' + escaped + '</td></tr>' + mutantRows;",
     );

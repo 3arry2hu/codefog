@@ -124,6 +124,22 @@ export function renderArchitectureSummary(architecture: ArchitectureSummary): st
   return `Architecture: Violations=${active} Cycles=${cycles.length} UnstableHubs=${unstableHubs.length} ImplicitCoupling=${implicitCouplings.length} Propagation=${propagationCostPct}%`;
 }
 
+export function displayReportPath(reportPath: string, cwd = process.cwd()): string {
+  const rel = path.relative(cwd, reportPath);
+  return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : reportPath;
+}
+
+export function displayMetrics(m: CodefogReport["summary"]["metrics"], unavailable = "—") {
+  const coverage = m.coverageAvailable !== false;
+  return {
+    line: coverage ? `${m.lineCoveragePct}%` : unavailable,
+    branch: coverage ? `${m.branchCoveragePct}%` : unavailable,
+    checked: coverage ? `${m.checkedCoveragePct}%` : unavailable,
+    pseudoTested: coverage ? m.pseudoTestedMethods : unavailable,
+    mutation: m.mutationAvailable !== false ? `${m.mutationScorePct}%` : unavailable,
+  };
+}
+
 export function formatLevel1SummaryColor(
   report: CodefogReport,
   reportPath?: string,
@@ -132,9 +148,7 @@ export function formatLevel1SummaryColor(
   const { summary, repository, modules } = report;
   const findings = report.findings.filter((finding) => finding.subjectType !== "architecture");
   const m = summary.metrics;
-  const coverage = m.coverageAvailable !== false;
-  const mutation = m.mutationAvailable !== false;
-  const na = paint(DIM, "—");
+  const metrics = displayMetrics(m, paint(DIM, "—"));
   const unverifiedLoc = summary.totalLoc - summary.locByState.verified;
   const fogPct = summary.totalLoc > 0 ? Math.round((unverifiedLoc / summary.totalLoc) * 100) : 0;
 
@@ -153,8 +167,8 @@ export function formatLevel1SummaryColor(
       : []),
     `${label("Scope")}${summary.totalFiles} files · ${summary.totalLoc} LOC · ${fogPct}% unverified`,
     `${label("States")}${stateCounts(summary.locByState, STATE_URGENCY_ORDER)}`,
-    `${label("Metrics")}Line ${coverage ? `${m.lineCoveragePct}%` : na}  Branch ${coverage ? `${m.branchCoveragePct}%` : na}  Checked ${coverage ? `${m.checkedCoveragePct}%` : na}  Mutation ${mutation ? `${m.mutationScorePct}%` : na}`,
-    `${label("")}Pseudo-tested ${coverage ? m.pseudoTestedMethods : na}  Contested ${m.contestedOracles}${report.external ? `  External ${report.external.issues.length}` : ""}`,
+    `${label("Metrics")}Line ${metrics.line}  Branch ${metrics.branch}  Checked ${metrics.checked}  Mutation ${metrics.mutation}`,
+    `${label("")}Pseudo-tested ${metrics.pseudoTested}  Contested ${m.contestedOracles}${report.external ? `  External ${report.external.issues.length}` : ""}`,
     ...(summary.docClaimsByState
       ? [
           `${label("Doc Claims")}${summary.totalDocClaims ?? 0} total  ${stateCounts(summary.docClaimsByState, ["fog-returned", "fog", "weak-evidence", "verified"])}`,
@@ -187,17 +201,13 @@ export function formatLevel1SummaryColor(
     });
   }
 
-  if (reportPath) {
-    const rel = path.relative(cwd, reportPath);
-    const shown = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : reportPath;
-    lines.push("", `${label("Fog Map")}${truncateMiddle(shown, TERMINAL_MAX_COLUMNS - 11)}`);
-  }
-
   if (report.architecture) {
     lines.push(paint(DIM, renderArchitectureSummary(report.architecture)));
   }
 
-  return lines.map((line) => fitLine(line)).join("\n") + "\n";
+  const output = lines.map(fitLine);
+  if (reportPath) output.push("", `${label("Fog Map")}${displayReportPath(reportPath, cwd)}`);
+  return output.join("\n") + "\n";
 }
 
 /** Last-resort guard: lines are laid out to fit, but a pathological name must not wrap. */

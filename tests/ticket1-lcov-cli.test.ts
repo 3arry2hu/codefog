@@ -208,12 +208,16 @@ describe("Ticket 1: LCOV end-to-end CLI scan & --json report skeleton", () => {
     ).toBe(0);
 
     // --fail-on any-fog fails (1) because 4 lines are in Fog
+    let gateReport = "";
+    let gateReason = "";
     expect(
-      await runCli(["--root", tmpDir, "--fail-on", "any-fog"], {
-        stdout: () => {},
-        stderr: () => {},
+      await runCli(["--root", tmpDir, "--fail-on", "any-fog", "--json"], {
+        stdout: (s) => { gateReport += s; },
+        stderr: (s) => { gateReason += s; },
       }),
     ).toBe(1);
+    expect(JSON.parse(gateReport).summary.locByState.fog).toBe(4);
+    expect(gateReason.trim()).toBe("Gate failed: any-fog (4 unverified lines)");
 
     // Unknown --fail-on policy must fail (1) rather than silently passing
     let invalidGateErr = "";
@@ -238,6 +242,43 @@ describe("Ticket 1: LCOV end-to-end CLI scan & --json report skeleton", () => {
       }),
     ).toBe(1);
     expect(verifyErr).toContain("requires a <target> file path");
+  });
+
+  it("names missing option values before creating a report, and suggests a typo without enabling it", async () => {
+    for (const [argv, expected] of [
+      [["--coverage", "--json"], /--coverage.*path/i],
+      [["--fail-on"], /--fail-on.*policy/i],
+    ] as const) {
+      let err = "";
+      const code = await runCli(["--root", tmpDir, ...argv], {
+        stdout: () => {}, stderr: (s) => { err += s; },
+      });
+      expect(code).toBe(1);
+      expect(err).toMatch(expected);
+      expect(err).not.toContain("file not found");
+      await expect(fs.access(path.join(tmpDir, ".codefog", "report.html"))).rejects.toThrow();
+    }
+    let out = "", err = "";
+    const code = await runCli(["--root", tmpDir, "--jsno"], {
+      stdout: (s) => { out += s; }, stderr: (s) => { err += s; },
+    });
+    expect(code).toBe(0);
+    expect(err).toMatch(/unknown option.*--jsno.*--json/i);
+    expect(out).toContain("Trust Score:");
+  });
+
+  it("accepts dash-prefixed paths and treats a flag-shaped value after = as a literal", async () => {
+    const output = path.join(tmpDir, "-map.html");
+    const code = await runCli(["--root", tmpDir, "--html", "-map.html"], { stdout: () => {}, stderr: () => {} });
+    expect(code).toBe(0);
+    expect(await fs.readFile(output, "utf8")).toContain("<!DOCTYPE html>");
+    const json: string[] = [];
+    const quoted = await runCli(["--root", tmpDir, "--html=--help", "--json"], {
+      stdout: (s) => { json.push(s); }, stderr: () => {},
+    });
+    expect(quoted).toBe(0);
+    expect(JSON.parse(json.join("")).summary.totalFiles).toBe(2);
+    await fs.access(path.join(tmpDir, "--help"));
   });
 
   it("detects outdated npm/npx versions (e.g. 8.15.0 < 9.0.0) and prints an upgrade prompt to stderr", async () => {

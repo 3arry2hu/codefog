@@ -118,7 +118,7 @@ describe("Ticket #47: Code structure, short-term churn, and diff regressions", (
         ...finding,
         riskScore: finding.title === "nested" ? originalRisk(nested) : originalRisk(simple),
       })),
-    });
+    }, path.join(rootDir, ".codefog", "report.html"));
     const out: string[] = [];
     expect(await runCli(["--root", rootDir], {
       stdout: (line) => out.push(line), stderr: () => {},

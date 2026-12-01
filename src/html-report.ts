@@ -112,9 +112,9 @@ function renderModuleRowServer(m: ModuleSummary): string {
   const stateLine =
     `fog-returned: ${loc["fog-returned"]} · fog: ${loc.fog} · self-proof-fog: ${loc["self-proof-fog"]} · weak-evidence: ${loc["weak-evidence"]} · verified: ${loc.verified}`;
   return (
-    `<div class="module-row" data-module="${escapeAttrServer(m.path)}" onclick="switchLevel(2)">` +
+    `<div class="module-row" data-module="${escapeAttrServer(m.path)}" onclick="switchLevel(2, this.dataset.module)">` +
     `<div class="module-head">` +
-    `<span class="module-path">${escapeHtmlServer(m.path)} <span class="module-meta">${m.totalFiles} files, ${m.verifiedFilesCollapsed} verified files collapsed</span></span>` +
+    `<span><button type="button" class="module-path">${escapeHtmlServer(m.path)}</button> <span class="module-meta">${m.totalFiles} files, ${m.verifiedFilesCollapsed} verified files collapsed</span></span>` +
     `<span class="module-meta">Trust ${m.trustScore}/100 · Max Risk ${m.maxRiskScore}</span>` +
     `</div>` +
     `<div class="module-states">${stateLine}</div>` +
@@ -277,7 +277,7 @@ function renderTopFindingsServer(findings: Finding[]): string {
       `<div class="tf-main"><span class="tf-symbol" title="${escapeAttrServer(f.title)}">${escapeHtmlServer(f.title)}</span>` +
       `<span class="tf-loc" title="${escapeAttrServer(loc)}">${escapeHtmlServer(loc)}</span></div>` +
       `<div class="tf-risk" title="Risk ${f.riskScore}/10"><span class="risk-bar"><i style="width:${Math.min(100, f.riskScore * 10)}%"></i></span><span class="risk-num">${f.riskScore}</span></div>` +
-      `<button class="copy-agent-btn" onclick="copyAgentTask(this.closest('.tf-row').dataset.finding, this, event)">Copy as task for agent</button>` +
+      `<button class="copy-agent-btn" onclick="copyAgentTask(${i}, this, event)">Copy as task for agent</button>` +
       `</div>`
     );
   });
@@ -721,6 +721,11 @@ export function renderHtmlFogMap(report: CodefogReport): string {
     }
     .module-row:hover { border-color: var(--state-self-proof); }
     .module-head { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }
+    .module-path, .module-file {
+      border: 0; padding: 0; color: inherit; background: transparent;
+      text-align: left; cursor: pointer; overflow-wrap: anywhere;
+    }
+    .module-file { display: block; padding: 5px 0; font-family: var(--font-mono); text-decoration: underline; }
     .module-path { font-family: var(--font-mono); font-size: 13px; }
     .module-meta { font-size: 12px; font-weight: 400; color: var(--text-secondary); font-family: inherit; }
     .module-states { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
@@ -779,6 +784,12 @@ export function renderHtmlFogMap(report: CodefogReport): string {
       padding: 7px 8px;
       border-bottom: 1px solid var(--border-subtle);
       cursor: pointer;
+    }
+    .tf-row:has(.manual-copy) { flex-wrap: wrap; }
+    .manual-copy { display: block; flex-basis: 100%; margin-top: 6px; }
+    .manual-copy textarea {
+      display: block; width: 100%; min-height: 7em; margin-top: 4px;
+      font-family: var(--font-mono); color: var(--text-primary); background: var(--bg-card);
     }
     .tf-row:hover { background: var(--bg-canvas); }
     .tf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -1094,11 +1105,17 @@ export function renderHtmlFogMap(report: CodefogReport): string {
 
     <!-- Level 2: Module Drilldown -->
     <section id="view-level-2" class="level-section hidden">
-      <div class="panel">
-        <h2>Module Breakdown <span class="panel-sub">${verifiedCollapsedTotal} verified files collapsed</span></h2>
-        <div id="l2-submodules">${serverModulesHtml}</div>
+      <div id="l2-overview">
+        <div class="panel">
+          <h2>Module Breakdown <span class="panel-sub">${verifiedCollapsedTotal} verified files collapsed</span></h2>
+          <div id="l2-submodules">${serverModulesHtml}</div>
+        </div>
+        ${report.architecture ? renderArchitecturePanel(report.architecture, architectureFindings) : ""}
       </div>
-      ${report.architecture ? renderArchitecturePanel(report.architecture, architectureFindings) : ""}
+      <div id="l2-module" class="panel hidden">
+        <h2 id="l2-module-name"></h2>
+        <div id="l2-files"></div>
+      </div>
     </section>
 
     <!-- Level 3: File Map Treemap -->
@@ -1114,7 +1131,7 @@ export function renderHtmlFogMap(report: CodefogReport): string {
           <div id="l4-findings"></div>
           ${
             report.findings.length === 0
-              ? `<div class="finding-card">No active findings. Example command: <code>${CODEFOG_COMMAND} verify &lt;file&gt; --mutants</code> <button class="copy-agent-btn">Copy as task for agent</button></div>`
+              ? `<div class="finding-card">No active findings. Example command: <code>${CODEFOG_COMMAND} verify &lt;file&gt; --mutants</code></div>`
               : ""
           }
         </div>
@@ -1137,6 +1154,7 @@ export function renderHtmlFogMap(report: CodefogReport): string {
 
   <script>
     const REPORT = ${safeJson};
+    const findingIndexes = new Map(REPORT.findings.map((finding, i) => [finding, i]));
 
     function switchLevel(level, filePath, findingId) {
       document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -1146,6 +1164,11 @@ export function renderHtmlFogMap(report: CodefogReport): string {
         sec.classList.toggle('hidden', idx + 1 !== level);
       });
       document.getElementById('level-summary').classList.toggle('hidden', level === 1);
+      if (level === 2) {
+        document.getElementById("l2-overview").classList.toggle("hidden", filePath !== undefined);
+        document.getElementById("l2-module").classList.toggle("hidden", filePath === undefined);
+        if (filePath !== undefined) renderModuleFiles(filePath);
+      }
       if (level === 4) {
         renderLevel4(filePath || (REPORT.files[0] && REPORT.files[0].path), findingId);
       }
@@ -1157,6 +1180,31 @@ export function renderHtmlFogMap(report: CodefogReport): string {
       if (!finding) jumpToLine(1);
     }
     ` : ""}
+
+    function renderModuleFiles(modulePath) {
+      document.getElementById("l2-module-name").textContent = modulePath;
+      const list = document.getElementById("l2-files");
+      list.replaceChildren();
+      const collapsed = document.createElement("details");
+      const files = ${hasDocs ? "[...REPORT.files, ...(REPORT.docFiles || [])]" : "REPORT.files"};
+      for (const file of files) {
+        if (file.modulePath !== modulePath) continue;
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "module-file";
+        link.textContent = file.path;
+        link.onclick = () => switchLevel(4, file.path);
+        const verified = file.dominantState === "verified" && (file.totalLoc || file.totalClaims) > 0;
+        (verified ? collapsed : list).append(link);
+      }
+      const count = collapsed.childElementCount;
+      if (count > 0) {
+        const label = document.createElement("summary");
+        label.textContent = count + (count === 1 ? " verified file" : " verified files");
+        collapsed.prepend(label);
+        list.append(collapsed);
+      }
+    }
 
     function buildFindingMarkdown(f) {
       const isArchitecture = f.subjectType === "architecture";
@@ -1170,17 +1218,32 @@ export function renderHtmlFogMap(report: CodefogReport): string {
       ].join("\\n");
     }
 
-    function copyAgentTask(findingId, btn, evt) {
+    async function copyAgentTask(index, btn, evt) {
       if (evt) evt.stopPropagation();
-      const f = REPORT.findings.find(x => x.id === findingId);
-      if (!f) return;
-      const md = buildFindingMarkdown(f);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(md);
+      const task = buildFindingMarkdown(REPORT.findings[index]);
+      const previous = btn.nextElementSibling;
+      if (previous?.classList.contains("manual-copy")) previous.remove();
+      const label = btn.textContent;
+      btn.disabled = true;
+      try {
+        await navigator.clipboard.writeText(task);
+      } catch {
+        btn.disabled = false;
+        const fallback = document.createElement("label");
+        fallback.className = "manual-copy";
+        fallback.textContent = "Copy task text manually";
+        fallback.onclick = e => e.stopPropagation();
+        const field = document.createElement("textarea");
+        field.readOnly = true;
+        field.value = task;
+        fallback.append(field);
+        btn.after(fallback);
+        field.focus();
+        field.select();
+        return;
       }
-      const prev = btn.textContent;
       btn.textContent = "Copied!";
-      setTimeout(() => { btn.textContent = prev; }, 1500);
+      setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1500);
     }
 
     const STATE_CHIP_LABELS = ${JSON.stringify(STATE_CHIP_LABELS)};
@@ -1301,7 +1364,7 @@ export function renderHtmlFogMap(report: CodefogReport): string {
           }
           '<div style="font-size:12px;margin-top:6px"><strong>Suggested Action:</strong> ' + escAttr(f.suggestedAction) + '</div>' +
           '<div style="font-size:11px;margin-top:6px;font-family:var(--font-mono);background:var(--bg-subtle);padding:6px;border-radius:4px">' + escAttr(f.acceptanceCheck.command) + '</div>' +
-          '<button class="copy-agent-btn" onclick="copyAgentTask(\\'' + f.id + '\\', this, event)">Copy as task for agent</button>' +
+          '<button class="copy-agent-btn" onclick="copyAgentTask(' + findingIndexes.get(f) + ', this, event)">Copy as task for agent</button>' +
         '</div>';
     }
 
@@ -1394,7 +1457,7 @@ export function renderHtmlFogMap(report: CodefogReport): string {
       const fileFindings = REPORT.findings.filter(f => f.location.file === file.path);
       const regionEntries = (file.regions || []).map((region, index) => ({ region, index }))
         .filter(({ region }) => region.cognitiveComplexity !== undefined && !region.findingId);
-      const list = fileFindings.length || regionEntries.length ? fileFindings : REPORT.findings;
+      const list = fileFindings;
       const activeRegion = regionEntries.find(entry => entry.index === selectedRegionIndex) ||
         (list.length === 0 ? regionEntries[0] : undefined);
       const activeFinding = activeRegion ? undefined : list.find(f => f.id === selectedFindingId) || list[0];
@@ -1404,7 +1467,7 @@ export function renderHtmlFogMap(report: CodefogReport): string {
         '<div class="finding-card' + (activeFinding && activeFinding.id === f.id ? ' active' : '') + '" data-file="' + escAttr(f.location.file) + '" data-finding="' + escAttr(f.id) + '" onclick="renderLevel4(this.dataset.file, this.dataset.finding)">' +
           '<div class="fc-head">' + (f.subjectType === "architecture" ? '' : stateChip(f.state)) + findingTitle(f) + '</div>' +
           '<div style="font-size:12px;margin-top:4px">' + escAttr(f.reason) + '</div>' +
-          '<button class="copy-agent-btn" onclick="copyAgentTask(this.parentElement.dataset.finding, this, event)">Copy as task for agent</button>' +
+          '<button class="copy-agent-btn" onclick="copyAgentTask(' + findingIndexes.get(f) + ', this, event)">Copy as task for agent</button>' +
         '</div>'
       ).join("");
       const regionCards = regionEntries.map(({ region, index }) =>
@@ -1415,6 +1478,9 @@ export function renderHtmlFogMap(report: CodefogReport): string {
       ).join("");
       document.getElementById("l4-findings").innerHTML = findingCards + regionCards;
 
+      if (list.length === 0 && regionEntries.length === 0 && REPORT.findings.length > 0) {
+        document.getElementById("l4-findings").textContent = "No findings for this file.";
+      }
       renderFindingDetail(activeFinding, activeRegion && activeRegion.region);
       if (selectedRegionIndex !== undefined && activeRegion) jumpToLine(activeRegion.region.startLine);
       if (selectedFindingId && activeFinding && activeFinding.id === selectedFindingId && activeFinding.location.file === file.path) {

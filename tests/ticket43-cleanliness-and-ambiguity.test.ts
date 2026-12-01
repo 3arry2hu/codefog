@@ -255,7 +255,7 @@ describe("Ticket 43: code cleanliness, unambiguous contracts, and human/AI readi
 
     const parsed = JSON.parse(jsonOut);
     expect(parsed.external.issues).toHaveLength(2);
-    expect(plainOut).toBe(formatLevel1Summary(parsed));
+    expect(plainOut).toBe(formatLevel1Summary(parsed, path.join(tmpDir, ".codefog", "report.html")));
 
     const strippedLines = stripAnsi(colorOut).split("\n");
     expect(strippedLines.some((l) => l.includes("External 2"))).toBe(true);

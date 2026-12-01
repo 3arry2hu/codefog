@@ -2,12 +2,13 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { parseCliArguments } from "./cli-options.js";
 import { analyzeRepository, getPlainTerminalEvidence } from "./analyzer.js";
 import { analyzeDocClaims } from "./doc-claims.js";
 import { computeDiffComparison, resolveBaseRef, writePrCommentArtifacts } from "./diff-pr.js";
 import { writeHtmlFogMap } from "./html-report.js";
 import { installCodefogSkill } from "./skill-installer.js";
-import { formatLevel1SummaryColor, renderArchitectureSummary } from "./terminal-summary.js";
+import { displayMetrics, displayReportPath, formatLevel1SummaryColor, renderArchitectureSummary } from "./terminal-summary.js";
 import { verifyTargetWithMutants } from "./verify.js";
 import type { CodefogReport } from "./types.js";
 
@@ -84,7 +85,7 @@ function openInDefaultBrowser(filePath: string): void {
   }
 }
 
-export function formatLevel1Summary(report: CodefogReport): string {
+export function formatLevel1Summary(report: CodefogReport, reportPath?: string): string {
   const { summary, repository } = report;
   const { modules, findings } = getPlainTerminalEvidence(report);
   const evidenceFindings = findings.filter((finding) => finding.subjectType !== "architecture");
@@ -92,6 +93,7 @@ export function formatLevel1Summary(report: CodefogReport): string {
   const fogPct =
     summary.totalLoc > 0 ? Math.round((unverifiedLoc / summary.totalLoc) * 100) : 0;
 
+  const metrics = displayMetrics(summary.metrics);
   const docTrustPart =
     summary.docTrustScore !== undefined
       ? ` | Doc Trust Score: ${summary.docTrustScore}/100`
@@ -100,7 +102,7 @@ export function formatLevel1Summary(report: CodefogReport): string {
   const lines: string[] = [
     `codefog | ${repository.name} (${repository.branch} @ ${repository.commit})`,
     `Trust Score: ${summary.trustScore}/100${docTrustPart} | Files: ${summary.totalFiles} | LOC: ${summary.totalLoc} | Unverified (Fog): ${fogPct}%`,
-    `Metrics: Line ${summary.metrics.lineCoveragePct}% | Branch ${summary.metrics.branchCoveragePct}% | Checked ${summary.metrics.checkedCoveragePct}% | Mutation ${summary.metrics.mutationScorePct}% | Pseudo-tested: ${summary.metrics.pseudoTestedMethods} | Contested: ${summary.metrics.contestedOracles}`,
+    `Metrics: Line ${metrics.line} | Branch ${metrics.branch} | Checked ${metrics.checked} | Mutation ${metrics.mutation} | Pseudo-tested: ${metrics.pseudoTested} | Contested: ${summary.metrics.contestedOracles}`,
     `States: Returned=${summary.locByState["fog-returned"]} Fog=${summary.locByState.fog} Self-proof=${summary.locByState["self-proof-fog"]} Weak=${summary.locByState["weak-evidence"]} Verified=${summary.locByState.verified}`,
     ...(summary.docClaimsByState
       ? [
@@ -127,12 +129,12 @@ export function formatLevel1Summary(report: CodefogReport): string {
   }
 
   if (report.architecture) lines.push(renderArchitectureSummary(report.architecture));
+  if (reportPath) lines.push("", `Fog Map: ${displayReportPath(reportPath)}`);
   return lines.join("\n") + "\n";
 }
 
-function readArchConfigArgument(value: string | undefined): string {
-  if (!value || value.startsWith("--")) throw new Error("--arch-config requires a path");
-  return value;
+function countLabel(count: number, singular: string): string {
+  return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
 export async function runCli(
@@ -148,21 +150,16 @@ export async function runCli(
       io.stderr(formatOutdatedNpmWarning(outdatedNpm));
     }
 
-    const argv: string[] = [];
-    for (const token of rawArgv) {
-      if (token.startsWith("--") && token.includes("=")) {
-        const eqIdx = token.indexOf("=");
-        argv.push(token.slice(0, eqIdx), token.slice(eqIdx + 1));
-      } else {
-        argv.push(token);
-      }
-    }
-
-    if (argv.includes("--version") || argv.includes("-v")) {
+    const { args, installing, verifying } = parseCliArguments(
+      rawArgv,
+      process.env.npm_command === "exec" && Boolean(process.env.npm_config_install_skill),
+      (message) => io.stderr(message),
+    );
+    if (args.some(({ arg }) => arg === "--version" || arg === "-v")) {
       io.stdout("1.7.0\n");
       return 0;
     }
-    if (argv.includes("--help") || argv.includes("-h")) {
+    if (args.some(({ arg }) => arg === "--help" || arg === "-h")) {
       io.stdout(
         [
           "codefog - Fog-first trust and risk map for TypeScript/JavaScript, Go, Rust, and Java repositories",
@@ -203,14 +200,7 @@ export async function runCli(
       return 0;
     }
 
-    const isInstallSkillCmd =
-      argv[0] === "install-skill" ||
-      argv[0] === "skill" ||
-      argv[0] === "init-skill" ||
-      argv.includes("--install-skill") ||
-      (process.env.npm_command === "exec" && Boolean(process.env.npm_config_install_skill));
-
-    if (isInstallSkillCmd) {
+    if (installing) {
       let rootDir = process.cwd();
       let isGlobal = false;
       const agentSpecs: string[] = [];
@@ -227,23 +217,16 @@ export async function runCli(
         }
       }
 
-      for (let i = 0; i < argv.length; i++) {
-        const arg = argv[i]!;
+      for (const { arg, value } of args) {
         if (arg === "install-skill" || arg === "skill" || arg === "init-skill") {
           continue;
         }
-        if (arg === "--install-skill") {
-          const next = argv[i + 1];
-          if (next && !next.startsWith("-")) {
-            agentSpecs.push(argv[++i]!);
-          }
-        } else if (arg === "--agent" || arg === "--agents" || arg === "--target") {
-          const next = argv[++i];
-          if (next) agentSpecs.push(next);
+        if (["--install-skill", "--agent", "--agents", "--target"].includes(arg)) {
+          if (value) agentSpecs.push(value);
         } else if (arg === "--global" || arg === "-g") {
           isGlobal = true;
         } else if (arg === "--root") {
-          rootDir = path.resolve(argv[++i] ?? ".");
+          rootDir = path.resolve(value);
         } else if (!arg.startsWith("-")) {
           agentSpecs.push(arg);
         }
@@ -257,7 +240,7 @@ export async function runCli(
       io.stdout(res.summary + "\n");
       return 0;
     }
-    if (argv[0] === "verify") {
+    if (verifying) {
       let rootDir = process.cwd();
       let targetFile = "";
       let mutants = false;
@@ -303,16 +286,15 @@ export async function runCli(
         }
       }
 
-      for (let i = 1; i < argv.length; i++) {
-        const arg = argv[i]!;
+      for (const { arg, value } of args.slice(1)) {
         if (arg === "--mutants") {
           mutants = true;
         } else if (arg === "--oracle") {
           oracle = true;
         } else if (arg === "--expectations") {
-          expectationsPath = argv[++i];
+          expectationsPath = value;
         } else if (arg === "--defects") {
-          defectsPath = argv[++i];
+          defectsPath = value;
         } else if (arg === "--allow-source-change") {
           allowSourceChange = true;
         } else if (arg === "--run-docs") {
@@ -320,17 +302,16 @@ export async function runCli(
         } else if (arg === "--arch") {
           arch = true;
         } else if (arg === "--arch-config") {
-          archConfigPath = readArchConfigArgument(argv[++i]);
+          archConfigPath = value;
         } else if (arg === "--root") {
-          rootDir = path.resolve(argv[++i] ?? ".");
+          rootDir = path.resolve(value);
         } else if (arg === "--lines") {
-          const range = argv[++i] ?? "";
-          const [s, e] = range.split("-").map((n) => parseInt(n, 10));
+          const [s, e] = value.split("-").map((n) => parseInt(n, 10));
           if (!Number.isNaN(s)) startLine = s;
           if (!Number.isNaN(e)) endLine = e;
           else if (startLine !== undefined) endLine = startLine;
         } else if (arg === "--test-cmd") {
-          testCmd = argv[++i];
+          testCmd = value;
         } else if (!arg.startsWith("-")) {
           if (!targetFile) {
             targetFile = arg;
@@ -397,8 +378,7 @@ export async function runCli(
     const libyearPaths: string[] = [];
 
     const positional: string[] = [];
-    for (let i = 0; i < argv.length; i++) {
-      const arg = argv[i]!;
+    for (const { arg, value } of args) {
       if (arg === "--json") {
         jsonMode = true;
       } else if (arg === "--docs") {
@@ -410,46 +390,37 @@ export async function runCli(
       } else if (arg === "--arch") {
         arch = true;
       } else if (arg === "--arch-config") {
-        archConfigPath = readArchConfigArgument(argv[++i]);
+        archConfigPath = value;
       } else if (arg === "--root") {
-        rootDir = path.resolve(argv[++i] ?? ".");
+        rootDir = path.resolve(value);
       } else if (arg === "--coverage") {
-        const val = argv[++i];
-        if (val) coveragePaths.push(val);
+        coveragePaths.push(value);
       } else if (arg === "--lcov") {
-        lcovPath = argv[++i];
+        lcovPath = value;
       } else if (arg === "--mutation-report") {
-        mutationReportPath = argv[++i];
+        mutationReportPath = value;
       } else if (arg === "--stryker") {
-        strykerPath = argv[++i];
+        strykerPath = value;
       } else if (arg === "--expectations") {
-        expectationsPath = argv[++i];
+        expectationsPath = value;
       } else if (arg === "--defects") {
-        defectsPath = argv[++i];
+        defectsPath = value;
       } else if (arg === "--sarif") {
-        const val = argv[++i];
-        if (val) sarifPaths.push(val);
+        sarifPaths.push(value);
       } else if (arg === "--knip") {
-        const val = argv[++i];
-        if (val) knipPaths.push(val);
+        knipPaths.push(value);
       } else if (arg === "--libyear") {
-        const val = argv[++i];
-        if (val) libyearPaths.push(val);
+        libyearPaths.push(value);
       } else if (arg === "--diff") {
-        diffBase = argv[++i];
+        diffBase = value;
       } else if (arg === "--html") {
-        htmlPath = argv[++i];
+        htmlPath = value;
       } else if (arg === "--pr-comment") {
-        const nextArg = argv[i + 1];
-        if (nextArg && !nextArg.startsWith("-")) {
-          prCommentDir = argv[++i];
-        } else {
-          prCommentDir = ".codefog";
-        }
+        prCommentDir = value || ".codefog";
       } else if (arg === "--open") {
         openBrowser = true;
       } else if (arg === "--fail-on") {
-        failOn = argv[++i] ?? "returned";
+        failOn = value;
       } else if (!arg.startsWith("-")) {
         positional.push(arg);
       }
@@ -650,52 +621,49 @@ export async function runCli(
     } else {
       const writtenHtml = await writeHtmlFogMap(rootDir, report, htmlPath);
       if (openBrowser) openInDefaultBrowser(writtenHtml);
-      io.stdout(io.color ? formatLevel1SummaryColor(report, writtenHtml) : formatLevel1Summary(report));
+      io.stdout(io.color ? formatLevel1SummaryColor(report, writtenHtml) : formatLevel1Summary(report, writtenHtml));
     }
 
-    if (failPolicies.has("arch-violation") &&
-        report.architecture?.boundaryViolations.some((violation) => !violation.baselined)) {
+    const failGate = (policy: string, reason: string): number => {
+      io.stderr(`Gate failed: ${policy} (${reason})\n`);
       return 1;
+    };
+    const { summary } = report;
+    const returned = summary.locByState["fog-returned"];
+    const violations = report.architecture?.boundaryViolations.filter(v => !v.baselined).length ?? 0;
+    if (failPolicies.has("contested") && summary.metrics.contestedOracles > 0) {
+      return failGate("contested", countLabel(summary.metrics.contestedOracles, "oracle contest"));
     }
-    if (failPolicies.has("contested") && report.summary.metrics.contestedOracles > 0) {
-      return 1;
+    if (failPolicies.has("returned") && returned > 0) {
+      return failGate("returned", countLabel(returned, "fog-returned line"));
     }
-    if (failPolicies.has("returned") && report.summary.locByState["fog-returned"] > 0) {
-      return 1;
+    if (failPolicies.has("arch-violation") && violations > 0) {
+      return failGate("arch-violation", countLabel(violations, "active boundary violation"));
     }
     if (failPolicies.has("doc-returned")) {
-      const docReturnedCount =
-        report.summary.docClaimsByState !== undefined
-          ? report.summary.docClaimsByState["fog-returned"]
-          : (
-              await analyzeDocClaims({
-                rootDir,
-                checkExternalLinks: checkExternalLinks || undefined,
-                runDocs: runDocs || undefined,
-              })
-            ).docClaimsByState["fog-returned"];
-      if (docReturnedCount > 0) {
-        return 1;
+      const counts = summary.docClaimsByState ?? (await analyzeDocClaims({
+        rootDir,
+        checkExternalLinks: checkExternalLinks || undefined,
+        runDocs: runDocs || undefined,
+      })).docClaimsByState;
+      if (counts["fog-returned"] > 0) {
+        return failGate("doc-returned", countLabel(counts["fog-returned"], "fog-returned doc claim"));
       }
     }
-    if (
-      failPolicies.has("regression") &&
-      (report.summary.locByState["fog-returned"] > 0 ||
-        Boolean(report.diff?.coverageUpEvidenceDown) ||
-        (report.diff?.weakenedFiles.length ?? 0) > 0 ||
-        (report.diff?.newBoundaryViolations?.length ?? 0) > 0)
-    ) {
-      return 1;
+    if (failPolicies.has("regression")) {
+      if (returned > 0) return failGate("regression", countLabel(returned, "fog-returned line"));
+      if (report.diff?.coverageUpEvidenceDown) {
+        return failGate("regression", "coverage increased while evidence weakened");
+      }
+      const weakened = report.diff?.weakenedFiles.length ?? 0;
+      if (weakened > 0) return failGate("regression", countLabel(weakened, "weakened file"));
+      const newViolations = report.diff?.newBoundaryViolations?.length ?? 0;
+      if (newViolations > 0) return failGate("regression", countLabel(newViolations, "new boundary violation"));
     }
-    if (
-      failPolicies.has("any-fog") &&
-      report.summary.locByState.fog +
-        report.summary.locByState["fog-returned"] +
-        report.summary.locByState["weak-evidence"] +
-        report.summary.locByState["self-proof-fog"] >
-        0
-    ) {
-      return 1;
+    if (failPolicies.has("any-fog")) {
+      const loc = summary.locByState;
+      const unverified = returned + loc.fog + loc["weak-evidence"] + loc["self-proof-fog"];
+      if (unverified > 0) return failGate("any-fog", countLabel(unverified, "unverified line"));
     }
     return 0;
   } catch (err) {

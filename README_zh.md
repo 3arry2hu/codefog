@@ -73,7 +73,13 @@ codefog 是一款“雾优先”的代码信任与风险地图，支持 **TypeSc
 npx @barryzhu/codefog
 ```
 
-它会自动探测覆盖率与变异测试报告，在终端打印摘要，并把交互式雾图写入 `.codefog/report.html`。覆盖率报告里没有的源文件按 `fog` 计入。找不到覆盖率报告、或报告比代码旧时，codefog 会给出警告并附上重新生成的命令。加上 `--docs` 可以同时检查文档：
+它会自动探测覆盖率报告，在终端打印摘要，并把交互式雾图写入 `.codefog/report.html`。覆盖率报告里没有的源文件按 `fog` 计入。找不到覆盖率报告、或报告比代码旧时，codefog 会给出警告并附上重新生成的命令。要纳入变异测试结果，请通过 `--mutation-report`（别名 `--stryker`）指定报告路径：
+
+```bash
+npx @barryzhu/codefog --mutation-report reports/mutation/mutation.json
+```
+
+加上 `--docs` 可以同时检查文档：
 
 ```bash
 npx @barryzhu/codefog --docs --open
@@ -271,7 +277,7 @@ npx @barryzhu/codefog@latest install-skill --global
 | 参数 | 说明 | 默认值 |
 | :--- | :--- | :--- |
 | `--coverage <path>` | 覆盖率文件：LCOV、Go `coverprofile`、JaCoCo XML。可重复或逗号分隔。别名 `--lcov` | 自动探测 |
-| `--mutation-report <path>` | Stryker JSON、PITest XML 或 `cargo-mutants` JSON。别名 `--stryker` | 自动探测 |
+| `--mutation-report <path>` | Stryker JSON、PITest XML 或 `cargo-mutants` JSON。别名 `--stryker` | 未指定 |
 | `--expectations <path>` | 独立预期清单 | 存在时读取 `oracles/expectations.json` |
 | `--defects <path>` | 历史缺陷清单 | 存在时读取 `oracles/defects.json` |
 | `--docs` | 扫描 Markdown 与 AI 指令文件中的文档声明 | 关闭 |
