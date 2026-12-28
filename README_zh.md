@@ -181,10 +181,14 @@ Top Findings:
 | `fog-returned`（回雾） | 曾被覆盖，但最近一次**运行时逻辑**改动晚于相关测试。注释、文档和纯类型改动不算。 | `-0.5` | `2.0` |
 | `fog`（雾） | 没有任何测试执行或覆盖该区域。 | `0.0` | `1.4` |
 | `self-proof-fog`（自证雾） | 生产代码与其结果断言诞生于同一次提交，且尚无独立预期确认。仅靠杀死全部变异体不能升级（[ADR-0004](./docs/adr/0004-mutation-kill-does-not-clear-self-proof.md)）。 | `+0.3` | `1.2` |
-| `weak-evidence`（弱证据） | 已被执行，但只有存活性检查、分支覆盖不足 100%，或存在存活变异体。 | `+0.4` | `1.0` |
-| `verified`（已验证） | 有结果断言、分支全覆盖、无存活变异体，且证据相对最新改动保持新鲜。 | `+1.0` | `0.0` |
+| `weak-evidence`（弱证据） | 已被执行，但未观察到结果断言、分支证据缺失或不完整，或存在未杀死的变异体。 | `+0.4` | `1.0` |
+| `verified`（已验证） | 有结果断言、可用的分支证据（或无分支）、没有已知未杀死的变异体，且证据保持新鲜。严格变异模式要求有效的已杀死变异体。 | `+1.0` | `0.0` |
 
 完整术语定义见 [`GLOSSARY.md`](./GLOSSARY.md)。
+默认扫描保留 ADR-0002 的快速静态证据层。JSON 区域提供 `branchEvidence` 和 `mutationEvidence`，未运行变异测试是 `not-run`，而非变异测试通过。Go 的覆盖块只是近似分支证据。使用 `--require-mutation --mutation-report <path> --fail-on any-fog` 启用严格变异门禁。多个报告必须来自兼容的源码版本和插桩；时间戳只用于逐报告的新鲜度提示，不证明源码身份。
+
+`verify` 在工作树的临时副本中运行基线与变异测试，零有效变异体、异常退出或验证期间源文件发生变更均不得通过。临时副本隔离 CodeFog 的变异写入，但不是任意测试代码的安全沙箱。
+
 </details>
 
 ### 多语言支持
@@ -277,6 +281,7 @@ npx @barryzhu/codefog@latest install-skill --global
 | 参数 | 说明 | 默认值 |
 | :--- | :--- | :--- |
 | `--coverage <path>` | 覆盖率文件：LCOV、Go `coverprofile`、JaCoCo XML。可重复或逗号分隔。别名 `--lcov` | 自动探测 |
+| `--require-mutation` | Verified 必须有至少一个有效的已杀死变异体，且无未杀死变异体 | 关闭 |
 | `--mutation-report <path>` | Stryker JSON、PITest XML 或 `cargo-mutants` JSON。别名 `--stryker` | 未指定 |
 | `--expectations <path>` | 独立预期清单 | 存在时读取 `oracles/expectations.json` |
 | `--defects <path>` | 历史缺陷清单 | 存在时读取 `oracles/defects.json` |
@@ -307,6 +312,7 @@ npx @barryzhu/codefog@latest install-skill --global
 | `arch-violation` | 架构分析检出未豁免的边界违例 |
 | `any-fog` | 存在任何非 `verified` 的代码行 |
 | `contested` | 结果断言与独立预期或历史缺陷矛盾 |
+| `coverage-missing` | 没有覆盖率报告的行记录匹配现有源文件 |
 | `none` | 从不，只生成报告 |
 </details>
 

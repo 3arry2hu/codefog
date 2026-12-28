@@ -130,6 +130,8 @@ export interface FileSymbolRegion {
   assertionsOnOutcome: number;
   pseudoTested: boolean;
   branchCoveragePct: number;
+  branchEvidence?: "not-applicable" | "missing" | "partial" | "covered" | "approximate";
+  mutationEvidence?: "not-run" | "missing" | "not-killed" | "killed";
   /** 1-indexed executable lines in this span with zero test hits. */
   uncoveredLines?: number[];
   /** 1-indexed lines in this span that contain at least one untaken branch. */
@@ -416,6 +418,8 @@ export interface AnalyzeOptions {
   /** @deprecated Prefer `mutationReportPath`, which accepts Stryker, PITest, or cargo-mutants reports. */
   strykerPath?: string;
   mutationReportPath?: string;
+  /** Require at least one valid killed mutant per covered region. */
+  requireMutation?: boolean;
   expectationsPath?: string;
   defectsPath?: string;
   diffBase?: string;

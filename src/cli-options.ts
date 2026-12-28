@@ -13,7 +13,7 @@ const evidence: OptionSpecs = {
 const scan: OptionSpecs = {
   ...common, ...evidence,
   "--json": FLAG, "--docs": FLAG, "--check-external-links": FLAG, "--open": FLAG,
-  "--coverage": "path", "--lcov": "path", "--mutation-report": "path", "--stryker": "path",
+  "--coverage": "path", "--lcov": "path", "--require-mutation": FLAG, "--mutation-report": "path", "--stryker": "path",
   "--sarif": "path", "--knip": "path", "--libyear": "path", "--diff": "base ref",
   "--html": "path", "--fail-on": "policy", "--pr-comment": OPTIONAL,
 };

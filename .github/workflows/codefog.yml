@@ -27,12 +27,28 @@ jobs:
       - name: Typecheck & Test
         run: |
           npm run typecheck
-          npm test
+          npm test -- --coverage.enabled=true --coverage.provider=v8 --coverage.reporter=lcov --coverage.include="src/**/*.ts"
+          test -s coverage/lcov.info
 
       - name: Build CLI
         run: npm run build
 
+      - name: Run CodeFog coverage gate
+        run: node dist/bin.js --coverage coverage/lcov.info --json --fail-on coverage-missing > codefog-evidence.json
+
       - name: Run codefog PR Diff & Evidence Gate
         if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          node dist/bin.js --diff origin/${{ github.base_ref }} --pr-comment .codefog --fail-on returned
+          node dist/bin.js --coverage coverage/lcov.info --diff "$BASE_SHA" --pr-comment .codefog --fail-on coverage-missing,returned
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codefog-evidence
+          path: |
+            coverage/lcov.info
+            codefog-evidence.json
+            .codefog/

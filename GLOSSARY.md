@@ -41,7 +41,7 @@ _Avoid_: Wrong coverage（错误覆盖）, False assertion
 _Avoid_: Faint（微光）, Fake Light（假光）, Cracked（裂纹）
 
 **Verified（已验证）**:
-具备实质性测试断言或通过变异测试证实、且证据相对于最新代码改动保持新鲜的可信代码区域。
+具备可观察的结果断言、适用的分支证据及新鲜度的代码区域。默认静态层不要求变异测试已经运行；严格变异模式要求有效变异体被杀死。Verified 是当前证据层的判定，不是程序正确性的数学证明。
 _Avoid_: Bright（明亮）, Lighthouse（灯塔）, Tested（已测试）
 
 ## 文档声明（Doc Claims）

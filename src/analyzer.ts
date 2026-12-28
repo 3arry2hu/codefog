@@ -86,13 +86,13 @@ export async function analyzeRepository(
     : undefined;
   const {
     records: lcovRecords,
-    mtimeMs: lcovMtimeMs,
+    mtimeMsByFile: coverageMtimeByFile,
     warnings: coverageWarnings,
     coverageAvailable,
   } = await loadCoverageRecords(
     rootDir,
     options.coveragePath ?? options.lcovPath,
-    { allowEmpty: Boolean(architectureGraph?.moduleByFile.size) },
+    { allowEmpty: Boolean(options.docs || architectureGraph?.moduleByFile.size) },
   );
   const astResult = await analyzeTestAstEvidence(rootDir);
   const mutationPath = options.mutationReportPath ?? options.strykerPath;
@@ -187,7 +187,7 @@ export async function analyzeRepository(
         endLine: s.endLine,
       })),
       associatedTestFiles,
-      reportGeneratedAtMs: lcovMtimeMs,
+      reportGeneratedAtMs: coverageMtimeByFile.get(relPath),
     });
     const fileChurn90d = gitFreshness.churn90d;
     const sourceCommit = await lastCommitHash(rootDir, relPath);
@@ -219,8 +219,11 @@ export async function analyzeRepository(
       );
       const spanBranchHit = spanBranches.filter((b) => b.taken > 0).length;
       const spanBranchPct = roundPct(spanBranchHit, spanBranches.length);
-      const hasIncompleteBranches =
-        spanBranches.length > 0 && spanBranchHit < spanBranches.length;
+      const missingBranchEvidence = spanBranches.length === 0 && span.cyclomaticComplexity > 1;
+      const hasIncompleteBranches = spanBranches.length > 0 && spanBranchHit < spanBranches.length;
+      const branchEvidence: FileSymbolRegion["branchEvidence"] = missingBranchEvidence ? "missing"
+        : spanBranches.length === 0 ? "not-applicable"
+        : hasIncompleteBranches ? "partial" : record.format === "go" ? "approximate" : "covered";
 
       const uncoveredLines = spanLines
         .filter(([, h]) => h === 0)
@@ -241,12 +244,7 @@ export async function analyzeRepository(
             ? Math.max(1, astEvidence.executedTestBlocks)
             : Math.max(1, lcovFnHits);
 
-      const assertionsOnOutcome =
-        hitsCount === 0
-          ? 0
-          : astResult.testFileCount > 0
-            ? astEvidence?.assertionsOnOutcome ?? 0
-            : 1;
+      const assertionsOnOutcome = hitsCount === 0 || !sourceText ? 0 : astEvidence?.assertionsOnOutcome ?? 0;
 
       const pseudoTested = hitsCount > 0 && assertionsOnOutcome === 0;
       if (pseudoTested) {
@@ -261,6 +259,10 @@ export async function analyzeRepository(
         span.endLine,
       );
       const hasSurvivingMutants = spanMutants.survivingMutants.length > 0;
+      const mutationEvidence: FileSymbolRegion["mutationEvidence"] = !mutationReport ? "not-run"
+        : spanMutants.totalInSpan === 0 ? "missing" : hasSurvivingMutants ? "not-killed" : "killed";
+      const missingRequiredMutation = options.requireMutation &&
+        mutationEvidence !== "killed" && !hasSurvivingMutants;
       const oracle = await assessSymbolOracle({
         rootDir,
         file: relPath,
@@ -276,7 +278,7 @@ export async function analyzeRepository(
         regionState = "fog";
       } else if (fnFreshness?.isFogReturned) {
         regionState = "fog-returned";
-      } else if (pseudoTested || hasIncompleteBranches || hasSurvivingMutants) {
+      } else if (pseudoTested || missingBranchEvidence || hasIncompleteBranches || hasSurvivingMutants || missingRequiredMutation) {
         regionState = "weak-evidence";
       } else if (oracle.contested) {
         regionState = "self-proof-fog";
@@ -336,6 +338,7 @@ export async function analyzeRepository(
         assertionsOnOutcome,
         pseudoTested,
         branchCoveragePct: spanBranchPct,
+        branchEvidence, mutationEvidence,
         ...(uncoveredLines.length > 0 ? { uncoveredLines } : {}),
         ...(unhitBranchLines.length > 0 ? { unhitBranchLines } : {}),
         lastCodeChangeAt: fnFreshness?.lastCodeChangeAt,
@@ -377,6 +380,12 @@ export async function analyzeRepository(
           const expected = oracle.confirmedExpectedLiteral ?? "the confirmed outcome";
           reason = `Historical defect ${oracle.missedIds.join(", ")} input is not asserted for ${span.name} (missed boundary).`;
           suggestedAction = `Add an outcome assertion for ${span.name} covering ${oracle.missedIds.join(", ")} and expecting ${expected}. Do not copy the current return value.`;
+        } else if (missingBranchEvidence) {
+          reason = `${span.name} contains branches but the coverage report has no branch records for this region.`;
+          suggestedAction = "Regenerate coverage with branch instrumentation enabled.";
+        } else if (missingRequiredMutation) {
+          reason = `${span.name} has no valid mutation evidence (strict mutation mode).`;
+          suggestedAction = "Generate a mutation report for this region and pass --mutation-report.";
         } else {
           const branchLineHint =
             unhitBranchLines.length > 0
@@ -451,17 +460,12 @@ export async function analyzeRepository(
       }
     }
 
-    // Account for any instrumented lines outside function spans
-    const coveredBySpans = new Set(Object.keys(lineStates).map(Number));
-    if (coveredBySpans.size === 0) {
-      for (const [ln, hits] of record.lines.entries()) {
-        const st: EvidenceState = hits > 0 ? "verified" : "fog";
-        lineStates[ln] = st;
-        fileLocByState[st]++;
-        if (st === "verified") {
-          totalCheckedLines++;
-        }
-      }
+    // A hit outside an analyzed function is execution evidence only, not proof.
+    for (const [ln, hits] of record.lines.entries()) {
+      if (lineStates[ln] !== undefined) continue;
+      const st: EvidenceState = hits > 0 ? "weak-evidence" : "fog";
+      lineStates[ln] = st;
+      fileLocByState[st]++;
     }
 
     const totalFileLoc =

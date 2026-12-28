@@ -174,6 +174,7 @@ export async function runCli(
           "  --lcov <path>         Alias for --coverage (default: auto-detects coverage/lcov.info, coverage.out, etc.)",
           "  --mutation-report <p> Path to mutation report (Stryker JSON, PITest XML, cargo-mutants JSON)",
           "  --stryker <path>      Alias for --mutation-report",
+          "  --require-mutation    Require valid killed mutants for Verified",
           "  --expectations <path> Independent expectation manifest (default: oracles/expectations.json when present)",
           "  --defects <path>      Historical defect manifest (default: oracles/defects.json when present)",
           "  --docs                Scan Markdown & AI instruction files for Doc Claims and compute Doc Trust Score",
@@ -189,7 +190,7 @@ export async function runCli(
           "  --pr-comment [dir]    Write PR comment Markdown and SVG artifacts",
           "  --json                Output full JSON report to stdout",
           "  --open                Open HTML Fog Map in default browser",
-          "  --fail-on <policies>  Comma-separated gates: returned, doc-returned, regression, any-fog, contested, arch-violation, none (default: returned)",
+          "  --fail-on <policies>  Comma-separated gates: returned, doc-returned, regression, any-fog, contested, arch-violation, coverage-missing, none (default: returned)",
           "  --install-skill [ag]  Install AI agent skill for codex, claude-code, codebuddy, cursor (default: all)",
           "  -g, --global          Install AI skill into user home directory (~/.cursor/skills, ~/.claude/skills, etc.)",
           "  -v, --version         Print version",
@@ -360,6 +361,7 @@ export async function runCli(
     const coveragePaths: string[] = [];
     let strykerPath: string | undefined;
     let mutationReportPath: string | undefined;
+    let requireMutation = false;
     let diffBase: string | undefined;
     let htmlPath: string | undefined;
     let prCommentDir: string | undefined;
@@ -397,6 +399,8 @@ export async function runCli(
         coveragePaths.push(value);
       } else if (arg === "--lcov") {
         lcovPath = value;
+      } else if (arg === "--require-mutation") {
+        requireMutation = true;
       } else if (arg === "--mutation-report") {
         mutationReportPath = value;
       } else if (arg === "--stryker") {
@@ -434,6 +438,7 @@ export async function runCli(
       "any-fog",
       "contested",
       "arch-violation",
+      "coverage-missing",
     ]);
 
     // Recover options if `npm exec` / `npx` consumed `--<flag>=<val>` into `npm_config_*` env vars
@@ -581,6 +586,7 @@ export async function runCli(
       coveragePath: coveragePaths.length > 0 ? coveragePaths : undefined,
       lcovPath,
       mutationReportPath,
+      requireMutation,
       strykerPath,
       expectationsPath,
       defectsPath,
@@ -631,6 +637,9 @@ export async function runCli(
     const { summary } = report;
     const returned = summary.locByState["fog-returned"];
     const violations = report.architecture?.boundaryViolations.filter(v => !v.baselined).length ?? 0;
+    if (failPolicies.has("coverage-missing") && summary.metrics.coverageAvailable === false) {
+      return failGate("coverage-missing", "no coverage report matched source files");
+    }
     if (failPolicies.has("contested") && summary.metrics.contestedOracles > 0) {
       return failGate("contested", countLabel(summary.metrics.contestedOracles, "oracle contest"));
     }

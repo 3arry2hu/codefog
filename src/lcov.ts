@@ -12,6 +12,8 @@ export interface CoverageBranchEntry {
   block: number;
   branch: number;
   taken: number;
+  /** Stable identity for Go coverage blocks (not condition branches). */
+  blockKey?: string;
 }
 
 export interface CoverageFunctionEntry {
@@ -29,6 +31,9 @@ export interface CoverageFileRecord {
   linesHit: number;
   branchesFound: number;
   branchesHit: number;
+  format?: "lcov" | "go" | "jacoco";
+  version?: string;
+  lineChecksums?: Map<number, string>;
 }
 
 /** @deprecated Prefer language-neutral `CoverageBranchEntry`. */
@@ -67,6 +72,7 @@ export function parseLcov(content: string, rootDir: string): Map<string, LcovFil
       const rel = normalizeRepoRelativePath(line.slice(3).trim(), rootDir);
       current = records.get(rel) ?? {
         file: rel,
+        format: "lcov",
         lines: new Map<number, number>(),
         branches: [],
         functions: [],
@@ -85,9 +91,25 @@ export function parseLcov(content: string, rootDir: string): Map<string, LcovFil
     if (line === "end_of_record") {
       current.linesFound = current.lines.size;
       current.linesHit = Array.from(current.lines.values()).filter((v) => v > 0).length;
+      const byBranch = new Map<string, CoverageBranchEntry>();
+      for (const branch of current.branches) {
+        const key = `${branch.line}:${branch.block}:${branch.branch}`;
+        const previous = byBranch.get(key);
+        byBranch.set(key, { ...branch, taken: Math.max(branch.taken, previous?.taken ?? 0) });
+      }
+      current.branches = [...byBranch.values()];
       current.branchesFound = current.branches.length;
       current.branchesHit = current.branches.filter((b) => b.taken > 0).length;
       current = null;
+      continue;
+    }
+
+    if (line.startsWith("VER:")) {
+      const version = line.slice(4).trim();
+      if (current.version && current.version !== version) {
+        throw new Error(`Conflicting LCOV source versions for ${current.file}`);
+      }
+      if (version) current.version = version;
       continue;
     }
 
@@ -127,6 +149,13 @@ export function parseLcov(content: string, rootDir: string): Map<string, LcovFil
       if (Number.isFinite(lineNum) && Number.isFinite(hits)) {
         const prev = current.lines.get(lineNum) ?? 0;
         current.lines.set(lineNum, prev + Math.max(0, hits));
+        const checksum = parts[2]?.trim();
+        if (checksum) {
+          current.lineChecksums ??= new Map();
+          const prior = current.lineChecksums.get(lineNum);
+          if (prior && prior !== checksum) throw new Error(`Conflicting LCOV checksum for ${current.file}:${lineNum}`);
+          current.lineChecksums.set(lineNum, checksum);
+        }
       }
       continue;
     }
@@ -181,6 +210,7 @@ export function parseGoCoverProfile(
     if (!current) {
       current = {
         file: rel,
+        format: "go",
         lines: new Map<number, number>(),
         branches: [],
         functions: [],
@@ -202,6 +232,7 @@ export function parseGoCoverProfile(
       block: branchSeq,
       branch: branchSeq++,
       taken: count,
+      blockKey: `${m[2]}.${m[3]},${m[4]}.${m[5]}`,
     });
   }
 
@@ -245,6 +276,7 @@ export async function parseJacocoXml(
 
       const record: LcovFileRecord = {
         file: matchedRel,
+        format: "jacoco",
         lines: new Map<number, number>(),
         branches: [],
         functions: [],
@@ -461,9 +493,82 @@ async function findSourceNewerThan(
   return newest;
 }
 
+/** Combine independent reports for the same source with conservative hit counts.
+ *  JaCoCo XML has per-line counts, not individual branch identities. Its
+ *  maximum observed covered count is a lower bound on union coverage.
+ */
+function mergeCoverageRecord(a: CoverageFileRecord, b: CoverageFileRecord): CoverageFileRecord {
+  if (a.format !== b.format) {
+    throw new Error(`Cannot merge different coverage formats for ${a.file}; use one format per source file.`);
+  }
+  if (a.version && b.version && a.version !== b.version) {
+    throw new Error(`Conflicting LCOV source versions for ${a.file}`);
+  }
+  const lineChecksums = new Map(a.lineChecksums);
+  for (const [line, checksum] of b.lineChecksums ?? []) {
+    const previous = lineChecksums.get(line);
+    if (previous && previous !== checksum) throw new Error(`Conflicting LCOV checksum for ${a.file}:${line}`);
+    lineChecksums.set(line, checksum);
+  }
+  const lines = new Map(a.lines);
+  for (const [line, hits] of b.lines) lines.set(line, Math.max(lines.get(line) ?? 0, hits));
+  const functions = new Map<string, CoverageFunctionEntry>();
+  for (const fn of [...a.functions, ...b.functions]) {
+    const key = `${fn.line}:${fn.name}`;
+    const previous = functions.get(key);
+    functions.set(key, { ...fn, hits: Math.max(fn.hits, previous?.hits ?? 0) });
+  }
+  const branchMap = new Map<string, CoverageBranchEntry>();
+  if (a.format === "jacoco") {
+    // The XML doesn't identify individual branches. Never add covered counts
+    // across runs, since exactly the same branches may have executed.
+    const counts = (record: CoverageFileRecord) => {
+      const byLine = new Map<number, { total: number; hit: number }>();
+      for (const branch of record.branches) {
+        const c = byLine.get(branch.line) ?? { total: 0, hit: 0 };
+        c.total++;
+        if (branch.taken > 0) c.hit++;
+        byLine.set(branch.line, c);
+      }
+      return byLine;
+    };
+    const left = counts(a);
+    const right = counts(b);
+    for (const line of new Set([...left.keys(), ...right.keys()])) {
+      const aCount = left.get(line);
+      const bCount = right.get(line);
+      if (aCount && bCount && aCount.total !== bCount.total) {
+        throw new Error(`Conflicting JaCoCo branch counts for ${a.file}:${line}`);
+      }
+      const total = Math.max(aCount?.total ?? 0, bCount?.total ?? 0);
+      const hit = Math.max(left.get(line)?.hit ?? 0, right.get(line)?.hit ?? 0);
+      for (let branch = 0; branch < total; branch++) {
+        branchMap.set(`${line}:${branch}`, { line, block: line, branch, taken: branch < hit ? 1 : 0 });
+      }
+    }
+  } else {
+    for (const branch of [...a.branches, ...b.branches]) {
+      const key = branch.blockKey ?? `${branch.line}:${branch.block}:${branch.branch}`;
+      const previous = branchMap.get(key);
+      branchMap.set(key, { ...branch, taken: Math.max(branch.taken, previous?.taken ?? 0) });
+    }
+  }
+  const branches = [...branchMap.values()].sort((a, b) =>
+    a.line - b.line || (a.blockKey ?? "").localeCompare(b.blockKey ?? "") || a.block - b.block || a.branch - b.branch);
+  return {
+    ...a, version: a.version ?? b.version, lineChecksums,
+    lines: new Map([...lines.entries()].sort(([x], [y]) => x - y)),
+    branches: a.format === "go" ? branches.map((b, index) => ({ ...b, block: index, branch: index })) : branches, functions: [...functions.values()].sort((a, b) => a.line - b.line || a.name.localeCompare(b.name)),
+    linesFound: lines.size, linesHit: [...lines.values()].filter(h => h > 0).length,
+    branchesFound: branches.length, branchesHit: branches.filter(b => b.taken > 0).length,
+  };
+}
+
 export interface LoadedCoverage {
   records: Map<string, LcovFileRecord>;
   mtimeMs?: number;
+  /** Oldest contributing report per source (mtime is only a freshness hint). */
+  mtimeMsByFile: Map<string, number>;
   warnings: string[];
   coverageAvailable: boolean;
 }
@@ -510,18 +615,18 @@ export async function loadCoverageRecords(
 
   const merged = new Map<string, LcovFileRecord>();
   let latestMtimeMs: number | undefined;
-  let latestCoveragePath: string | undefined;
+  const mtimeMsByFile = new Map<string, number>();
+  const reportSources: Array<{ path: string; mtimeMs: number; files: string[] }> = [];
   const missingPaths: string[] = [];
 
   for (const absPath of resolvedPaths) {
     let content = "";
+    let reportMtimeMs: number;
     try {
       content = await fs.readFile(absPath, "utf8");
       const stat = await fs.stat(absPath);
-      if (latestMtimeMs === undefined || stat.mtimeMs > latestMtimeMs) {
-        latestMtimeMs = stat.mtimeMs;
-        latestCoveragePath = absPath;
-      }
+      reportMtimeMs = stat.mtimeMs;
+      latestMtimeMs = Math.max(latestMtimeMs ?? reportMtimeMs, reportMtimeMs);
     } catch {
       missingPaths.push(absPath);
       continue;
@@ -540,8 +645,24 @@ export async function loadCoverageRecords(
       parsed = parseLcov(content, rootDir);
     }
 
+    const rootReal = await fs.realpath(rootDir);
+    for (const [rel, record] of parsed) {
+      try {
+        const resolved = await fs.realpath(path.resolve(rootDir, rel));
+        const relative = path.relative(rootReal, resolved);
+        if (path.isAbsolute(rel) || relative === ".." || relative.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relative) || !(await fs.stat(resolved)).isFile() || record.lines.size === 0) {
+          parsed.delete(rel);
+        }
+      } catch {
+        parsed.delete(rel);
+      }
+    }
+    reportSources.push({ path: absPath, mtimeMs: reportMtimeMs, files: [...parsed.keys()] });
     for (const [rel, rec] of parsed.entries()) {
-      merged.set(rel, rec);
+      const previous = merged.get(rel);
+      merged.set(rel, previous ? mergeCoverageRecord(previous, rec) : rec);
+      mtimeMsByFile.set(rel, Math.min(mtimeMsByFile.get(rel) ?? reportMtimeMs, reportMtimeMs));
     }
   }
 
@@ -562,11 +683,11 @@ export async function loadCoverageRecords(
   }
 
   const warnings: string[] = [];
-  if (latestMtimeMs !== undefined && latestCoveragePath) {
-    const stale = await findSourceNewerThan(rootDir, merged.keys(), latestMtimeMs);
+  for (const report of reportSources) {
+    const stale = await findSourceNewerThan(rootDir, report.files, report.mtimeMs);
     if (stale) {
       warnings.push(
-        `Coverage report ${toRootRelative(rootDir, latestCoveragePath)} (generated ${new Date(latestMtimeMs).toISOString()}) is older than ${stale.file} (modified ${new Date(stale.mtimeMs).toISOString()}). Re-generate coverage so the results match the current code.`,
+        `Coverage report ${toRootRelative(rootDir, report.path)} (generated ${new Date(report.mtimeMs).toISOString()}) is older than ${stale.file} (modified ${new Date(stale.mtimeMs).toISOString()}). Re-generate coverage so the results match the current code.`,
       );
     }
   }
@@ -582,6 +703,7 @@ export async function loadCoverageRecords(
   return {
     records: merged,
     mtimeMs: latestMtimeMs,
+    mtimeMsByFile,
     warnings,
     coverageAvailable: reportedFileCount > 0,
   };

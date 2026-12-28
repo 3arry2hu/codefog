@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getLanguageAdapter, tsLanguageAdapter } from "./adapters/index.js";
+import { directTsTestFingerprint } from "./adapters/ts-evidence.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -318,6 +319,16 @@ export async function analyzeFileGitFreshness(params: {
 
   const functions = new Map<string, FunctionFreshnessInfo>();
   const testHistoryCache = new Map<string, CommitEntry[]>();
+  const testTextCache = new Map<string, Promise<string | null>>();
+  const testTextAt = (sha: string, file: string) => {
+    const key = `${sha}:${file}`;
+    let pending = testTextCache.get(key);
+    if (!pending) {
+      pending = runGit(rootDir, ["show", `${sha}:./${file}`]);
+      testTextCache.set(key, pending);
+    }
+    return pending;
+  };
 
   for (const span of functionSpans) {
     const fnName = span.name;
@@ -339,6 +350,23 @@ export async function analyzeFileGitFreshness(params: {
       } else {
         testHistory = await getCommitHistory(rootDir, testFiles);
         testHistoryCache.set(cacheKey, testHistory);
+      }
+    }
+    // For direct TS/JS test callbacks, an unrelated test or comment change
+    // is not a change to this symbol's evidence. Indirect and other-language
+    // associations retain the existing file-level heuristic.
+    if (!usesSameFileInlineTests && testFiles.length && testFiles.every(f => getLanguageAdapter(f) === tsLanguageAdapter)) {
+      const fingerprints = async (sha: string) => Promise.all(testFiles.map(async file =>
+        directTsTestFingerprint((await testTextAt(sha, file)) ?? "", file, relPath, fnName)));
+      const head = await fingerprints("HEAD");
+      if (head.every(Boolean)) {
+        const relevant: CommitEntry[] = [];
+        for (const commit of testHistory) {
+          const before = await fingerprints(`${commit.sha}^`);
+          const after = await fingerprints(commit.sha);
+          if (JSON.stringify(before) !== JSON.stringify(after)) relevant.push(commit);
+        }
+        testHistory = relevant;
       }
     }
     const latestTest = testHistory[0];

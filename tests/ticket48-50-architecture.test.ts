@@ -147,7 +147,7 @@ describe("architecture graph", () => {
       commit(root, `paired changes ${i}`);
     }
     // Refresh the outcome assertion after the last change to the verified function.
-    await write(root, "tests/verified.test.ts", (await fs.readFile(path.join(root, "tests/verified.test.ts"), "utf8")) + "\n");
+    await write(root, "tests/verified.test.ts", (await fs.readFile(path.join(root, "tests/verified.test.ts"), "utf8")) + "\nit('checks again', () => expect(verified()).toEqual(4));\n");
     commit(root, "refresh coverage expectation");
     for (let i = 1; i <= 3; i++) {
       for (const file of noisy) await write(root, file, `export const value = ${i};\n`);

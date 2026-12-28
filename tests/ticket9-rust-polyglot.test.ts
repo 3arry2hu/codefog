@@ -82,6 +82,8 @@ describe("Ticket #10 (Ticket 2): Rust end-to-end slice (inline #[cfg(test)] sepa
       "DA:2,2",
       "DA:3,1",
       "DA:5,1",
+      "BRDA:2,0,0,1",
+      "BRDA:2,0,1,1",
       "DA:8,2",
       "DA:9,2",
       "DA:10,1",

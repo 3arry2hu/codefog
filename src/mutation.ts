@@ -135,7 +135,7 @@ export async function parsePitestXml(
 
     const statusMatch = /\bstatus="([^"]+)"/.exec(attrs);
     const statusRaw = statusMatch ? statusMatch[1]! : "SURVIVED";
-    if (statusRaw === "NON_VIABLE" || statusRaw === "RUN_ERROR") {
+    if (statusRaw === "NON_VIABLE") {
       continue;
     }
 
@@ -161,7 +161,7 @@ export async function parsePitestXml(
 
     totalMutants++;
     const killed =
-      statusRaw === "KILLED" || statusRaw === "TIMED_OUT" || statusRaw === "MEMORY_ERROR";
+      statusRaw === "KILLED";
     if (killed) {
       killedMutants++;
     }
@@ -180,7 +180,7 @@ export async function parsePitestXml(
       mutated: description,
       testsRun,
       killed,
-      status: killed ? "Killed" : "Survived",
+      status: statusRaw,
     });
   }
 
@@ -221,7 +221,7 @@ export async function loadMutationReport(
         continue;
       }
       totalMutants++;
-      const killed = summary === "Caught" || summary === "Timeout";
+      const killed = summary === "Caught";
       if (killed) {
         killedMutants++;
       }
@@ -241,7 +241,7 @@ export async function loadMutationReport(
         mutated: mut.replacement ?? "",
         testsRun: 1,
         killed,
-        status: killed ? "Killed" : "Survived",
+        status: summary,
       });
     }
 
@@ -266,7 +266,7 @@ export async function loadMutationReport(
         continue;
       }
       totalMutants++;
-      const killed = status === "Killed" || status === "Timeout";
+      const killed = status === "Killed";
       if (killed) {
         killedMutants++;
       }

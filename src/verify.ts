@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
+import * as os from "node:os";
 import { promisify } from "node:util";
 import { loadArchitectureContract } from "./architecture-contract.js";
 import { analyzeArchitectureGraph } from "./architecture.js";
@@ -22,6 +23,7 @@ import { assessSymbolOracle, lastCommitHash, loadOracleBundle } from "./oracle.j
 import type { DeletedDocClaimEvent, DocClaim, DocReferent, SurvivingMutant } from "./types.js";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface VerifyOptions {
   rootDir: string;
@@ -47,6 +49,8 @@ export interface VerifyResult {
   killedMutants: number;
   survivingMutants: SurvivingMutant[];
   violations: string[];
+  invalidMutants?: number;
+  inconclusiveMutants?: number;
 }
 
 function countControlFlowBranches(sourceText: string, fileName: string): number {
@@ -80,25 +84,46 @@ export function generateCandidateMutations(
   return adapter.generateCandidateMutations(sourceText, startLine, endLine, fileName);
 }
 
-async function runCommandOutcome(
-  cmd: string,
-  cwd: string,
-): Promise<{ passed: boolean; compilerError: boolean }> {
+type TestOutcome = "passed" | "failed" | "invalid" | "inconclusive";
+
+async function runCommandOutcome(cmd: string, cwd: string): Promise<TestOutcome> {
   try {
     await execAsync(cmd, { cwd, timeout: 30_000 });
-    return { passed: true, compilerError: false };
+    return "passed";
   } catch (err: any) {
     const combinedOutput = `${err?.stdout ?? ""}\n${err?.stderr ?? ""}\n${err?.message ?? ""}`;
-    return {
-      passed: false,
-      compilerError: isCompilerErrorOutput(combinedOutput),
-    };
+    // exec can report a signal directly, or the shell may return 128+signal.
+    // Buffer overflow, timeouts, unavailable commands, and abnormal exits are
+    // not proof of a behavioral test failure.
+    if (err?.killed || err?.signal || typeof err?.code !== "number" || err.code >= 126) {
+      return "inconclusive";
+    }
+    if (isCompilerErrorOutput(combinedOutput)) return "invalid";
+    if (err.code !== 1 || /no tests (?:found|were run)|command not found|cannot find module|ENOENT/i.test(combinedOutput)) {
+      return "inconclusive";
+    }
+    return "failed";
   }
 }
 
-async function runCommandPasses(cmd: string, cwd: string): Promise<boolean> {
-  const res = await runCommandOutcome(cmd, cwd);
-  return res.passed;
+async function createVerificationWorkspace(rootDir: string): Promise<string> {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "codefog-verify-"));
+  try {
+    // Never carry a linked Git worktree's .git file into a disposable copy.
+    // Project-local dependencies and uncommitted files remain available.
+    if (path.relative(rootDir, tmp).split(path.sep)[0] !== ".." &&
+        !path.isAbsolute(path.relative(rootDir, tmp))) {
+      throw new Error("Verification workspace must be outside the target repository");
+    }
+    await fs.cp(rootDir, tmp, {
+      recursive: true, verbatimSymlinks: true,
+      filter: (file) => path.basename(file) !== ".git",
+    });
+    return tmp;
+  } catch (error) {
+    await fs.rm(tmp, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 async function checkAntiGamingSourceIntegrity(
@@ -107,7 +132,7 @@ async function checkAntiGamingSourceIntegrity(
   currentSource: string,
 ): Promise<string | null> {
   try {
-    const { stdout } = await execAsync(`git show HEAD:${relTarget}`, { cwd: rootDir });
+    const { stdout } = await execFileAsync("git", ["show", `HEAD:${relTarget}`], { cwd: rootDir });
     if (!stdout) return null;
     const headBranches = countControlFlowBranches(stdout, relTarget);
     const currentBranches = countControlFlowBranches(currentSource, relTarget);
@@ -731,6 +756,14 @@ export async function verifyTargetWithMutants(options: VerifyOptions): Promise<V
   const absTarget = path.resolve(rootDir, options.targetFile);
   const relTarget = path.relative(rootDir, absTarget).replace(/\\/g, "/");
 
+  const rootReal = await fs.realpath(rootDir);
+  const targetReal = await fs.realpath(absTarget);
+  const fromRoot = path.relative(rootReal, targetReal);
+  if (relTarget === ".." || relTarget.startsWith("../") || path.isAbsolute(relTarget) ||
+      fromRoot === ".." || fromRoot.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(fromRoot) || fromRoot.replace(/\\/g, "/") !== relTarget) {
+    throw new Error("Verification target must be a regular, non-symlinked file within the repository");
+  }
   const originalSource = await fs.readFile(absTarget, "utf8");
   const violations: string[] = [];
   const architectureViolations: string[] = [];
@@ -821,21 +854,6 @@ export async function verifyTargetWithMutants(options: VerifyOptions): Promise<V
     options.testCmd ??
     (await detectDefaultTestCommand(rootDir, Array.from(associatedTestFiles), relTarget));
 
-  // First ensure baseline tests pass on unmodified source
-  const baselinePass = await runCommandPasses(testCmd, rootDir);
-  if (!baselinePass) {
-    const msg = `Baseline test command failed before mutation testing: ${testCmd}`;
-    return {
-      passed: false,
-      exitCode: 1,
-      summary: [msg, ...architectureViolations].join("\n"),
-      totalMutants: 0,
-      killedMutants: 0,
-      survivingMutants: [],
-      violations: [msg, ...architectureViolations],
-    };
-  }
-
   // Gate 3: Targeted mutation verification (runs full operator + body clearance mutants when --mutants is set, or body clearance check by default)
   const allCandidates = generateCandidateMutations(
     originalSource,
@@ -852,35 +870,60 @@ export async function verifyTargetWithMutants(options: VerifyOptions): Promise<V
   const survivingMutants: SurvivingMutant[] = [];
   let killedMutants = 0;
   let validMutantsCount = 0;
+  let invalidMutants = 0;
+  let inconclusiveMutants = 0;
 
+  const workspace = await createVerificationWorkspace(rootDir);
+  const workspaceTarget = path.join(workspace, relTarget);
   try {
+    if (await fs.readFile(workspaceTarget, "utf8") !== originalSource) {
+      throw new Error("Source changed while preparing verification workspace; retry");
+    }
+    if (await runCommandOutcome(testCmd, workspace) !== "passed") {
+      const msg = `Baseline test command failed before mutation testing: ${testCmd}`;
+      return {
+        passed: false, exitCode: 1, summary: [msg, ...architectureViolations].join("\n"),
+        totalMutants: 0, killedMutants: 0, survivingMutants: [], violations: [msg, ...architectureViolations],
+      };
+    }
     for (const candidate of candidates) {
-      await fs.writeFile(absTarget, candidate.mutatedSource, "utf8");
-      const outcome = await runCommandOutcome(testCmd, rootDir);
-      if (outcome.compilerError) {
-        // Exempt CompileError mutants so they are neither counted as killed nor surviving
+      if (await fs.realpath(workspaceTarget) !== path.join(await fs.realpath(workspace), relTarget)) {
+        throw new Error("Test runner replaced the mutation target with a symlink");
+      }
+      await fs.writeFile(workspaceTarget, candidate.mutatedSource, "utf8");
+      const outcome = await runCommandOutcome(testCmd, workspace);
+      if (outcome === "invalid") {
+        invalidMutants++;
+        continue;
+      }
+      if (outcome === "inconclusive") {
+        inconclusiveMutants++;
+        violations.push(`Inconclusive mutant [${candidate.id}] at ${relTarget}:${candidate.line}: test process timed out, terminated or failed to run.`);
         continue;
       }
       validMutantsCount++;
-      if (outcome.passed) {
+      if (outcome === "passed") {
         survivingMutants.push({
-          id: candidate.id,
-          line: candidate.line,
-          original: candidate.original,
-          mutated: candidate.mutated,
-          testsRun: 1,
-          killed: false,
+          id: candidate.id, line: candidate.line, original: candidate.original,
+          mutated: candidate.mutated, testsRun: 1, killed: false,
         });
       } else {
         killedMutants++;
       }
     }
   } finally {
-    // Always restore original file content!
-    await fs.writeFile(absTarget, originalSource, "utf8");
+    // The user's checkout was never modified, even if execution is interrupted.
+    await fs.rm(workspace, { recursive: true, force: true });
   }
 
-  if (survivingMutants.length > 0 || architectureViolations.length > 0) {
+  if (await fs.readFile(absTarget, "utf8") !== originalSource) {
+    violations.push("Original source changed during verification; rerun against the current version.");
+  }
+  if (validMutantsCount === 0) {
+    violations.push("No valid mutants were evaluated; verification is inconclusive.");
+  }
+
+  if (violations.length > 0 || survivingMutants.length > 0 || architectureViolations.length > 0) {
     violations.push(...architectureViolations);
     for (const sm of survivingMutants) {
       violations.push(
@@ -894,6 +937,7 @@ export async function verifyTargetWithMutants(options: VerifyOptions): Promise<V
         `Verification FAILED for ${relTarget}: ${survivingMutants.length} mutant(s) survived (${killedMutants}/${validMutantsCount} killed).\n` +
         violations.map((v) => `  - ${v}`).join("\n"),
       totalMutants: validMutantsCount,
+      invalidMutants, inconclusiveMutants,
       killedMutants,
       survivingMutants,
       violations,
@@ -905,6 +949,7 @@ export async function verifyTargetWithMutants(options: VerifyOptions): Promise<V
     exitCode: 0,
     summary: `VERIFIED ${relTarget}: All ${killedMutants}/${validMutantsCount} mutants killed and anti-gaming gates passed.`,
     totalMutants: validMutantsCount,
+    invalidMutants, inconclusiveMutants,
     killedMutants,
     survivingMutants: [],
     violations: [],
