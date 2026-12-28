@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { loadCoverageRecords } from "../src/lcov.js";
 import { analyzeRepository } from "../src/analyzer.js";
 import { verifyTargetWithMutants } from "../src/verify.js";
+import { runCli } from "../src/cli.js";
 
 let root: string;
 async function write(rel: string, content: string) {
@@ -114,7 +115,6 @@ describe("strict and incomplete evidence", () => {
   });
 
   it("rejects coverage-only CI with no matching source file", async () => {
-    const { runCli } = await import("../src/cli.js");
     await write("src/value.ts", source);
     await write("coverage/lcov.info", "SF:src/deleted.ts\nDA:1,1\nend_of_record\n");
     const out: string[] = [];
@@ -178,4 +178,17 @@ it("uses a conservative branch-hit lower bound for JaCoCo XML without branch IDs
   const rec = (await loadCoverageRecords(root, ["a.xml", "b.xml"])).records.get("src/main/java/demo/A.java")!;
   expect(rec.branchesFound).toBe(2);
   expect(rec.branchesHit).toBe(1);
+});
+
+it("exercises the strict mutation flag through the CLI entry point", async () => {
+  await write("src/value.ts", source);
+  await write("tests/value.test.ts", "import { value } from '../src/value.js';\nit('value', () => expect(value()).toBe(42));\n");
+  await write("coverage/lcov.info", "SF:src/value.ts\nDA:1,1\nend_of_record\n");
+  let output = "";
+  const io = { stdout: (msg: string) => { output += msg; }, stderr: () => {} };
+  expect(await runCli([root, "--json", "--fail-on", "any-fog"], io)).toBe(0);
+  expect(JSON.parse(output).files[0].regions[0]).toMatchObject({ state: "verified", mutationEvidence: "not-run" });
+  output = "";
+  expect(await runCli([root, "--json", "--require-mutation", "--fail-on", "any-fog"], io)).toBe(1);
+  expect(JSON.parse(output).files[0].regions[0]).toMatchObject({ state: "weak-evidence", mutationEvidence: "not-run" });
 });
