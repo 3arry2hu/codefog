@@ -143,14 +143,15 @@ describe("Ticket 44: non-BMP UTF-16 surrogate pairs (emojis) in comments and lit
     );
 
     const report = await analyzeRepository({ rootDir: tmpDir });
-    expect(report.summary.trustScore).toBe(100);
+    expect(report.summary.trustScore).toBe(40);
     expect(report.files[0]?.totalLoc).toBe(5);
     expect(report.files[0]?.regions).toHaveLength(1);
     expect(report.files[0]?.regions[0]).toMatchObject({
       symbol: "helper",
       startLine: 2,
       endLine: 8,
-      state: "verified",
+      state: "weak-evidence",
+      branchEvidence: "missing",
     });
   });
 

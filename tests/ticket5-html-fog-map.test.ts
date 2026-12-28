@@ -37,6 +37,9 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
       "utf8",
     );
 
+    await fs.mkdir(path.join(tmpDir, "tests"), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, "tests", "math.test.ts"),
+      "import { add } from '../src/utils/math.js';\nit('adds', () => expect(add(1, 2)).toBe(3));");
     const lcovContent = [
       "TN:",
       "SF:src/payments/charge.ts",
@@ -117,6 +120,8 @@ describe("Ticket 5: Four-Level Progressive Disclosure Interactive Fog Map (.code
   it("opens only the selected module's files and returns to the full module list", async () => {
     await fs.writeFile(path.join(tmpDir, "README.md"), "# Guide\n\nSee `missing.md`.\n");
     await fs.copyFile(path.join(tmpDir, "src/utils/math.ts"), path.join(tmpDir, "src/utils/math2.ts"));
+    await fs.writeFile(path.join(tmpDir, "tests", "math2.test.ts"),
+      "import { add } from '../src/utils/math2.js';\nit('adds', () => expect(add(1, 2)).toBe(3));");
     await fs.appendFile(path.join(tmpDir, "coverage/lcov.info"),
       "\nSF:src/utils/math2.ts\nFN:1,add\nFNDA:1,add\nDA:1,1\nDA:2,1\nend_of_record\n");
     const dom = await openReport("--docs");

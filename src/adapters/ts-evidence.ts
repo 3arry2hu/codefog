@@ -113,6 +113,45 @@ interface CallTarget {
   targetFileStem: string | null;
 }
 
+/** Fingerprint directly associated test callbacks; titles, comments and
+ * unrelated callbacks must not refresh a production function's assertions.
+ * Empty means this heuristic cannot identify a direct test.
+ */
+export function directTsTestFingerprint(text: string, testPath: string, sourcePath: string, symbol: string): string {
+  const sf = ts.createSourceFile(testPath, text, ts.ScriptTarget.Latest, true);
+  const imports = extractImports(sf, testPath);
+  const stem = stripCodeExtension(toPosix(sourcePath));
+  const printer = ts.createPrinter({ removeComments: true });
+  const fingerprints: string[] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+      const callback = node.arguments[1];
+      if (TEST_BLOCK_CALLEES.has(name) && callback &&
+          (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
+        let relevant = false;
+        function check(child: ts.Node): void {
+          if (ts.isCallExpression(child) || ts.isNewExpression(child)) {
+            if (resolveExpressionSymbols(child, imports, new Map()).some(t => t.symbol === symbol && t.targetFileStem === stem)) {
+              relevant = true;
+            }
+          }
+          ts.forEachChild(child, check);
+        }
+        check(callback.body);
+        if (relevant) {
+          fingerprints.push(printer.printNode(ts.EmitHint.Unspecified, callback.body, sf));
+        }
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return fingerprints.length ? JSON.stringify(fingerprints.sort()) : "";
+}
+
 function resolveExpressionSymbols(
   expr: ts.Expression,
   imports: Map<string, ImportedBinding>,

@@ -181,8 +181,12 @@ Classic coverage only knows "ran" and "didn't run". codefog assigns every execut
 | `fog-returned` | Was covered, but its latest **runtime-logic** change is newer than the related tests. Comment, doc and type-only edits do not count. | `-0.5` | `2.0` |
 | `fog` | No test executes or covers the region. | `0.0` | `1.4` |
 | `self-proof-fog` | Production code and its outcome assertions were born in the same commit, with no independent expectation yet. Killing every mutant does not lift this on its own ([ADR-0004](./docs/adr/0004-mutation-kill-does-not-clear-self-proof.md)). | `+0.3` | `1.2` |
-| `weak-evidence` | Executed, but only by liveness checks, with branch coverage below 100%, or with surviving mutants. | `+0.4` | `1.0` |
-| `verified` | Outcome assertions, full branch coverage, no surviving mutants, and evidence that is fresh against the latest change. | `+1.0` | `0.0` |
+| `weak-evidence` | Executed, but without observed outcome assertions, with missing/incomplete branch evidence, or with un-killed mutants. | `+0.4` | `1.0` |
+| `verified` | Outcome assertions, available branch evidence (or no branches), no known un-killed mutants, and fresh evidence. In strict mutation mode, valid killed mutants are required. | `+1.0` | `0.0` |
+
+The default scan remains the fast, static evidence tier ([ADR-0002](./docs/adr/0002-two-tier-evidence-collection.md)). JSON regions expose `branchEvidence` and `mutationEvidence`: absent branch records for a branching function are weak evidence; an absent mutation report is `not-run`, not a successful mutation test. Go coverage blocks are approximate rather than condition coverage. Use `--require-mutation --mutation-report <path> --fail-on any-fog` for a strict mutation gate. Neither tier proves arbitrary program correctness.
+
+When combining coverage files, line and identifiable branch hits are unioned. JaCoCo XML only supplies per-line branch counts, so the merge conservatively uses the maximum observed covered count. Conflicting LCOV versions/checksums or incompatible formats for the same file are rejected. Reports must be produced from compatible versions of the source and instrumentation; mtime warnings are per contributing report, not source-identity proof.
 
 Full definitions live in [`GLOSSARY.md`](./GLOSSARY.md).
 </details>
@@ -268,6 +272,8 @@ Then ask your agent something like *"Use codefog to evaluate this project and ke
 4. **Doc sync.** Edit only docs, and pass `codefog verify <doc.md>` for every changed doc.
 5. **Report.** Show before and after for Trust Score, Doc Trust Score, checked coverage and mutation score.
 
+`verify` runs baseline and mutation commands in a disposable copy of the working tree. Compile-invalid mutants are excluded; no valid mutants, interrupted/abnormal test processes, and source changes during verification fail the gate. This copy prevents CodeFog's mutation writes from touching the user's original source; it is not a security sandbox for arbitrary test commands or external paths.
+
 The full guide with prompt templates is in [`docs/ai-skill-guide.md`](./docs/ai-skill-guide.md) (Chinese).
 
 ## CLI reference
@@ -277,6 +283,7 @@ The full guide with prompt templates is in [`docs/ai-skill-guide.md`](./docs/ai-
 | Option | Description | Default |
 | :--- | :--- | :--- |
 | `--coverage <path>` | Coverage file(s): LCOV, Go `coverprofile`, JaCoCo XML. Repeatable or comma-separated. Alias: `--lcov` | auto-detected |
+| `--require-mutation` | Require at least one valid killed mutant and no un-killed mutants for Verified | off |
 | `--mutation-report <path>` | Stryker JSON, PITest XML or `cargo-mutants` JSON. Alias: `--stryker` | omitted |
 | `--expectations <path>` | Independent expectation manifest | `oracles/expectations.json` if present |
 | `--defects <path>` | Historical defect manifest | `oracles/defects.json` if present |
@@ -307,6 +314,7 @@ The full guide with prompt templates is in [`docs/ai-skill-guide.md`](./docs/ai-
 | `arch-violation` | Architecture analysis finds an unbaselined Boundary Violation |
 | `any-fog` | Any line is not `verified` |
 | `contested` | An outcome assertion contradicts an independent expectation or a historical defect |
+| `coverage-missing` | No coverage report contains line records matching existing source files |
 | `none` | Never; only report |
 </details>
 

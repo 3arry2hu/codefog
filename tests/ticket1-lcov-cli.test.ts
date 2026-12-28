@@ -88,6 +88,14 @@ describe("Ticket 1: LCOV end-to-end CLI scan & --json report skeleton", () => {
     ].join("\n");
 
     await fs.writeFile(path.join(tmpDir, "coverage", "lcov.info"), lcovContent, "utf8");
+    // Positive Verified fixtures require actual outcome assertions.
+    await fs.mkdir(path.join(tmpDir, "tests"), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, "tests", "evidence.test.ts"), [
+      "import { verifyToken } from '../src/auth/session.js';",
+      "import { calculateFee } from '../src/billing/refund.js';",
+      "it('checks token outcomes', () => { expect(verifyToken('')).toBe(false); expect(verifyToken('valid_x')).toBe(true); });",
+      "it('checks fee', () => expect(calculateFee(100)).toBe(3));",
+    ].join("\n"));
   });
 
   afterEach(async () => {
