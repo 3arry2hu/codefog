@@ -87,11 +87,13 @@ Immediately run the finding's acceptance command:
 ```bash
 npx --yes @barryzhu/codefog@latest verify <file> --mutants --lines <startLine>-<endLine>
 ```
-- **If `verify` exits with `1`**:
-  - Inspect the reported **surviving mutants** (e.g. `line 42: '<=' -> '<'`) or **body-clearance survival** (pseudo-tested method).
-  - Add boundary and behavioral assertions that specifically fail when those mutations are injected.
-  - For a Boundary Violation, follow its reported reason and route the dependency through an allowed module or public entry point.
-  - Re-run `codefog verify` until it exits with `0` (`PASS`).
+- **If `verify` exits with `1`**, read the entire diagnostic, not just the exit code or survivor count. A failed gate is not necessarily a surviving mutant:
+  - **Surviving mutant / body-clearance survival**: inspect the reported mutation (e.g. `line 42: '<=' -> '<'`). Use an independent expected behavior to add an assertion that distinguishes the mutant from the intended behavior. If no behavioral difference can be established, record the unresolved case rather than inventing an expectation.
+  - **Missing outcome assertions**: inspect the associated tests and add spec-backed assertions as in Step 3.1.
+  - **Baseline test command failed**: diagnose the unmodified test suite, command and environment before attempting mutation testing. Fix genuine baseline defects; do not rewrite expectations merely to pass.
+  - **Inconclusive mutation verification** (runner timeout, termination or failure to run, no valid mutants, or source changed): diagnose the runner, mutation scope or source revision. Zero surviving mutants does not establish a pass. Do not add assertions merely to clear an inconclusive result.
+  - **Boundary Violation**: follow the reported reason and route the dependency through an allowed module or public entry point. For source-integrity or Oracle Contest failures, respect the anti-gaming and human-review rules above.
+- Handle every reported reason, including mixed survivor and inconclusive results. Re-run only after addressing an actionable cause. Treat only exit `0` as a successful gate; if blocked or no evidence-based action remains, record the unresolved result and move to the next independent finding.
 
 ### 3.3 Refresh Coverage & Re-evaluate Repository State
 After verifying the target file(s):

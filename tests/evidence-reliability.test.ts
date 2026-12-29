@@ -70,7 +70,11 @@ if (fs.readFileSync("src/value.ts", "utf8") !== ${JSON.stringify(source)}) proce
 `);
     const result = await verifyTargetWithMutants({ rootDir: root, targetFile: "src/value.ts", mutants: true, testCmd: "node runner.mjs" });
     expect(result.passed).toBe(false);
+    expect(result.exitCode).toBe(1);
     expect(result.killedMutants).toBe(0);
+    expect(result.survivingMutants).toEqual([]);
+    expect(result.summary).toContain("0 mutant(s) survived");
+    expect(result.summary).toContain("Inconclusive mutant");
   });
   it("does not verify when all generated mutants are invalid", async () => {
     await fixture();
@@ -81,6 +85,20 @@ if (fs.readFileSync("src/value.ts", "utf8") !== ${JSON.stringify(source)}) { con
     expect(result.passed).toBe(false);
     expect(result.killedMutants).toBe(0);
     expect(result.totalMutants).toBe(0);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary).toContain("No valid mutants were evaluated");
+    expect(result.survivingMutants).toEqual([]);
+  });
+  it("reports a baseline failure through the CLI without claiming a surviving mutant", async () => {
+    await fixture();
+    await write("runner.mjs", "process.exit(1);\n");
+    const messages: string[] = [];
+    const exit = await runCli(["verify", "src/value.ts", "--root", root, "--mutants", "--test-cmd", "node runner.mjs"], {
+      stdout: msg => messages.push(msg), stderr: msg => messages.push(msg),
+    });
+    expect(exit).toBe(1);
+    expect(messages.join("")).toContain("Baseline test command failed before mutation testing");
+    expect(messages.join("")).not.toContain("Surviving mutant");
   });
   it("runs mutants in a copy and leaves the original source unchanged throughout", async () => {
     await fixture();
