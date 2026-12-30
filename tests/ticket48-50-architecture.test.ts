@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { JSDOM } from "jsdom";
+import { renderHtmlFogMap } from "../src/html-report.js";
 import { analyzeRepository, runCli, verifyTargetWithMutants } from "../src/index.js";
 
 const directories: string[] = [];
@@ -43,6 +45,25 @@ async function cli(root: string, ...args: string[]) {
     stderr: (text) => { stderr += text; },
   });
   return { code, stdout, stderr };
+}
+
+function copyArchitectureTask(report: Awaited<ReturnType<typeof analyzeRepository>>, tag: string): string {
+  const finding = report.findings.find(f => f.tags?.includes(tag));
+  expect(finding).toBeDefined();
+  const dom = new JSDOM(renderHtmlFogMap(report), { runScripts: "dangerously" });
+  try {
+    const doc = dom.window.document;
+    dom.window.eval(`switchLevel(4, ${JSON.stringify(finding!.location.file)}, ${JSON.stringify(finding!.id)})`);
+    const detail = doc.querySelector("#l4-finding-detail")!;
+    detail.querySelector<HTMLButtonElement>(".copy-agent-btn")!.click();
+    const task = detail.querySelector("textarea")!.value;
+    expect(task).toContain(finding!.id);
+    expect(task).toContain(finding!.reason);
+    expect(task).toContain(finding!.acceptanceCheck.command);
+    return task;
+  } finally {
+    dom.window.close();
+  }
 }
 
 afterEach(async () => {
@@ -173,6 +194,15 @@ describe("architecture graph", () => {
     expect(report.warnings?.join("\n")).not.toContain("Implicit Coupling");
     expect((await cli(root, "--arch", "--json", "--fail-on", "arch-violation")).code).toBe(0);
 
+    const hubTask = copyArchitectureTask(report, "unstable-hub");
+    expect(hubTask).toContain("Advisory investigation");
+    expect(hubTask).toContain("dependent files");
+    expect(hubTask).toContain("A passing contract gate does not resolve this finding.");
+    const couplingTask = copyArchitectureTask(report, "implicit-coupling");
+    expect(couplingTask).toContain("Advisory investigation");
+    expect(couplingTask).toContain("co-change commits");
+    expect(couplingTask).toContain("A passing contract gate does not resolve this finding.");
+
     const shallow = await fixture();
     git(shallow, "clone", "-q", "--depth", "1", `file://${root}`, ".");
     const shallowReport = await analyzeRepository({ rootDir: shallow, arch: true });
@@ -204,6 +234,11 @@ describe("Architecture Contract gates", () => {
     const violations = report.architecture!.boundaryViolations;
     expect(violations.map(({ kind }) => kind)).toEqual(["rule", "public-entry"]);
     expect(report.findings).toContainEqual(expect.objectContaining({ reason: expect.stringContaining("Use the service layer.") }));
+    const activeTask = copyArchitectureTask(report, "boundary-violation");
+    expect(activeTask).toContain("Active contract violation");
+    expect(activeTask).toContain("same contract and scan scope");
+    expect(activeTask).toContain("cited dependency and rule");
+    expect(activeTask).not.toContain("Advisory investigation");
     const combo = await cli(root, "--json", "--fail-on", "any-fog,arch-violation,returned");
     expect(combo.code).toBe(1);
     expect(combo.stderr.split("\n").filter(line => line.startsWith("Gate failed:"))).toEqual([
@@ -218,6 +253,12 @@ describe("Architecture Contract gates", () => {
     expect(baselined.architecture?.boundaryViolations.every(({ baselined }) => baselined)).toBe(true);
     expect((await cli(root, "--json", "--fail-on", "arch-violation")).code).toBe(0);
 
+    const baselineTask = copyArchitectureTask(baselined, "boundary-violation");
+    expect(baselineTask).toContain("Baselined architecture debt");
+    expect(baselineTask).toContain("excluded from the contract gate");
+    expect(baselineTask).toContain("verify the cited dependency directly");
+    expect(baselineTask).not.toContain("Active contract violation");
+
     await write(root, "src/routes/new.ts", "export { load } from '../db/store.js';\n");
     expect((await cli(root, "--json", "--fail-on", "returned,arch-violation")).code).toBe(1);
     const missing = await cli(root, "--arch-config", "nope.json", "--json");
@@ -228,6 +269,28 @@ describe("Architecture Contract gates", () => {
     expect(invalid.code).toBe(1);
     expect(invalid.stderr).toMatch(/Invalid Architecture Contract .*rules\[0\]/);
     expect((await cli(root, "--json", "--fail-on", "returned,bogus")).stderr).toContain("bogus");
+  });
+
+  it("requires the original explicit contract in a copied architecture task", async () => {
+    const root = await fixture();
+    const configPath = "governance/service-arch.json";
+    await write(root, configPath, JSON.stringify(forbidDb));
+    await write(root, "src/db/store.ts", "export function load() { return 2; }\n");
+    await write(root, "src/routes/export.ts", "export { load } from '../db/store.js';\n");
+    const args = ["--arch", "--json", "--fail-on", "arch-violation"];
+    const strict = await cli(root, ...args, "--arch-config", configPath);
+    expect(strict.code).toBe(1);
+    const report = JSON.parse(strict.stdout) as Awaited<ReturnType<typeof analyzeRepository>>;
+    const copied = copyArchitectureTask(report, "boundary-violation");
+    expect(copied).toContain("supply the same --arch-config");
+    expect(copied).toContain("different or missing contract");
+    expect((await cli(root, ...args)).code).toBe(0);
+    await write(root, ".codefog/architecture.json", JSON.stringify({ defaultPolicy: "allow" }));
+    expect((await cli(root, ...args)).code).toBe(0);
+    expect((await cli(root, ...args, "--arch-config", configPath)).code).toBe(1);
+    await write(root, "src/service/read.ts", "export { load } from '../db/store.js';\n");
+    await write(root, "src/routes/export.ts", "export { load } from '../service/read.js';\n");
+    expect((await cli(root, ...args, "--arch-config", configPath)).code).toBe(0);
   });
 
   it("rejects newly forbidden file edges under regression and permits existing edges", async () => {
