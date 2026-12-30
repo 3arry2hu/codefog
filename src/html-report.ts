@@ -1232,6 +1232,40 @@ export function renderHtmlFogMap(report: CodefogReport): string {
       }
     }
 
+    function architectureReviewLines(f) {
+      const boundary = (f.tags || []).includes("boundary-violation");
+      const gate = "- **Contract gate (context only until scope is confirmed)**: " + f.acceptanceCheck.command;
+      const scope = "- **Scope**: Re-scan with the same contract and scan scope as this report. If it used an explicit contract, supply the same --arch-config; do not interpret a green gate under a different or missing contract as a fix.";
+      const limit = " This gate only checks detected unbaselined boundary violations; it does not establish maintainability or runtime operability.";
+      if (boundary && !f.baselined) {
+        return [
+          "- **Review type**: Active contract violation",
+          gate,
+          scope,
+          "- **Review criterion**: Verify that the cited dependency and rule were addressed under the original contract, without hiding the edge or adding a baseline exemption." + limit
+        ];
+      }
+      if (boundary) {
+        return [
+          "- **Review type**: Baselined architecture debt",
+          gate,
+          scope,
+          "- **Review criterion**: This violation is excluded from the contract gate. Track the debt explicitly; verify the cited dependency directly before claiming it is resolved." + limit
+        ];
+      }
+      const investigation = (f.tags || []).includes("unstable-hub")
+        ? "Inspect the dependent files, change history and behavioral evidence before proposing a refactor."
+        : (f.tags || []).includes("implicit-coupling")
+          ? "Inspect the co-change commits and underlying shared responsibilities; co-change alone does not establish inappropriate coupling."
+          : "Investigate the cited evidence in its project context.";
+      return [
+        "- **Review type**: Advisory investigation",
+        gate,
+        scope,
+        "- **Review criterion**: A passing contract gate does not resolve this finding. " + investigation + " Record the evidence, impact and a justified disposition (including no change)." + limit
+      ];
+    }
+
     function buildFindingMarkdown(f) {
       const isArchitecture = f.subjectType === "architecture";
       return [
@@ -1240,7 +1274,7 @@ export function renderHtmlFogMap(report: CodefogReport): string {
         ...(isArchitecture ? [] : ["- **Risk Score**: " + f.riskScore + "/10"]),
         "- **Reason**: " + f.reason,
         "- **Suggested Action**: " + f.suggestedAction,
-        "- **Acceptance Check**: " + f.acceptanceCheck.command
+        ...(isArchitecture ? architectureReviewLines(f) : ["- **Acceptance Check**: " + f.acceptanceCheck.command])
       ].join("\\n");
     }
 

@@ -110,7 +110,14 @@ describe("Ticket #51: structure and architecture reporting", () => {
       row.querySelector<HTMLButtonElement>(".copy-agent-btn")!.click();
       const task = row.querySelector("textarea")!.value;
       expect(task).toContain(code.title);
-      expect(task).toContain(code.acceptanceCheck.command);
+      expect(task).toBe([
+        `### Codefog Finding [${code.id}]: ${code.title} (${code.state})`,
+        `- **Location**: ${code.location.file}:${code.location.startLine}-${code.location.endLine} (${code.location.symbol})`,
+        `- **Risk Score**: ${code.riskScore}/10`,
+        `- **Reason**: ${code.reason}`,
+        `- **Suggested Action**: ${code.suggestedAction}`,
+        `- **Acceptance Check**: ${code.acceptanceCheck.command}`,
+      ].join("\n"));
 
       row.click();
       const detail = doc.querySelector("#l4-finding-detail")!;
