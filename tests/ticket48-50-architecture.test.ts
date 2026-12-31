@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
 import { renderHtmlFogMap } from "../src/html-report.js";
+import { analyzeRepository as analyzeRepositoryDirect } from "../src/analyzer.js";
 import { analyzeRepository, runCli, verifyTargetWithMutants } from "../src/index.js";
 
 const directories: string[] = [];
@@ -292,6 +293,16 @@ describe("Architecture Contract gates", () => {
     expect(warning).toContain("cannot be evaluated in this scan");
     expect(warning).toContain("intentionally absent");
     expect(stale.stderr).toContain(warning!);
+    // The library entry point must retain the scope warning alongside the
+    // existing coverage/history diagnostics, independent of CLI formatting.
+    const direct = await analyzeRepositoryDirect({ rootDir: root, arch: true });
+    expect(direct.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining("No coverage report found"),
+      expect.stringContaining("Implicit Coupling requires"),
+      expect.stringContaining('module "routes" has no assigned production source files'),
+    ]));
+    expect(direct.architecture?.boundaryViolations).toEqual([]);
+    expect(direct.summary).toEqual(report.summary);
     const dom = new JSDOM(renderHtmlFogMap(report));
     try {
       expect([...dom.window.document.querySelectorAll(".report-warning")].map(el => el.textContent)).toContain(warning);
