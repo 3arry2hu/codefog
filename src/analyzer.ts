@@ -659,7 +659,7 @@ export async function analyzeRepository(
   }
 
   const architecture = architectureGraph
-    ? await analyzeArchitecture(rootDir, files, architectureGraph)
+    ? await analyzeArchitecture(rootDir, files, architectureGraph, contract)
     : undefined;
   if (architecture) findings.push(...architecture.findings);
 
@@ -723,7 +723,7 @@ export async function analyzeRepository(
     modules,
     findings,
     files,
-    warnings: architecture?.warning ? [...coverageWarnings, architecture.warning] : coverageWarnings,
+    warnings: [...coverageWarnings, ...(architecture?.warnings ?? [])],
     ...(architecture ? { architecture: architecture.summary } : {}),
     ...(externalOverlay ? { external: externalOverlay } : {}),
     ...(externalOverlay?.libyear ? { libyear: externalOverlay.libyear } : {}),

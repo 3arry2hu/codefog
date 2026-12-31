@@ -303,7 +303,8 @@ export async function analyzeArchitecture(
   rootDir: string,
   files: readonly FileSummary[],
   architectureGraph: Awaited<ReturnType<typeof analyzeArchitectureGraph>>,
-): Promise<{ summary: ArchitectureSummary; findings: Finding[]; warning?: string }> {
+  contract?: ArchitectureContract,
+): Promise<{ summary: ArchitectureSummary; findings: Finding[]; warnings: string[] }> {
   const { moduleByFile, imports, sourceTexts, ...graph } = architectureGraph;
   const history = await readRecentCommitFiles(rootDir);
   const enoughHistory = !history.shallow && history.commits.length >= 10;
@@ -352,11 +353,21 @@ export async function analyzeArchitecture(
     )),
   ];
 
-  return {
-    summary,
-    findings,
-    warning: enoughHistory
-      ? undefined
-      : "Implicit Coupling requires at least 10 recent commits and a non-shallow clone. Git history is insufficient.",
-  };
+  const warnings: string[] = [];
+  if (!enoughHistory) {
+    warnings.push("Implicit Coupling requires at least 10 recent commits and a non-shallow clone. Git history is insufficient.");
+  }
+  if (contract) {
+    const assignedModules = new Set(graph.modules);
+    const ruleModules = new Set(contract.rules.flatMap(({ from, to }) => [from, to]));
+    for (const name of [...ruleModules].sort()) {
+      if (contract.modules.has(name) && !assignedModules.has(name)) {
+        warnings.push(
+          `Architecture Contract: module ${JSON.stringify(name)} has no assigned production source files; rules involving it cannot be evaluated in this scan. Check module globs, first-match precedence and scan scope, or confirm the module is intentionally absent. This warning does not change the gate result.`,
+        );
+      }
+    }
+  }
+
+  return { summary, findings, warnings };
 }

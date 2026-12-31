@@ -320,6 +320,8 @@ npx @barryzhu/codefog@latest install-skill --global
 
 将 `.codefog/architecture.json` 纳入版本控制后，扫描与 `verify` 会自动检查架构边界。存量违例可将 JSON 报告中的 `baselineKey` 复制到 `baseline` 豁免。CI 可用 `--fail-on returned,arch-violation` 同时拦截回雾和未豁免的边界违例。结构指标、不稳定枢纽及隐式耦合独立于五态和信任分。[架构契约示例](./README.md#architecture-contract)
 
+如果规则引用的显式模块在本次扫描中没有实际归属的生产源码，报告会提示检查文件移动后的 glob、首个匹配的优先级、扫描范围，或确认模块有意缺省。该提示不是边界违例，不改变退出码或证据评分。
+
 ### `codefog verify <file> [options]`
 
 面向开发者与 Agent 的单文件**反作弊验收网关**。修完一个发现项后运行它，证明修复是真实的。
