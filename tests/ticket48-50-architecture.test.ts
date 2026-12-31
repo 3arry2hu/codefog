@@ -271,6 +271,85 @@ describe("Architecture Contract gates", () => {
     expect((await cli(root, "--json", "--fail-on", "returned,bogus")).stderr).toContain("bogus");
   });
 
+  it("warns when a declared rule endpoint loses its assigned files after a move", async () => {
+    const root = await fixture();
+    const config = ".codefog/architecture.json";
+    const args = ["--arch", "--json", "--fail-on", "arch-violation"];
+    await write(root, config, JSON.stringify(forbidDb));
+    await write(root, "src/db/store.ts", "export function load() { return 2; }\n");
+    await write(root, "src/routes/read.ts", "export { load } from '../db/store.js';\n");
+    const original = await cli(root, ...args);
+    expect(original.code).toBe(1);
+    expect(original.stderr).not.toContain("no assigned production source files");
+    await fs.rename(path.join(root, "src/routes"), path.join(root, "src/handlers"));
+    const stale = await cli(root, ...args);
+    expect(stale.code).toBe(0); // Existing gate policy remains non-blocking for empty groups.
+    const report = JSON.parse(stale.stdout) as Awaited<ReturnType<typeof analyzeRepository>>;
+    expect(report.architecture?.edges).toContainEqual({ from: "src/handlers", to: "db" });
+    expect(report.architecture?.boundaryViolations).toEqual([]);
+    const warning = report.warnings?.find(w => w.includes('module "routes" has no assigned production source files'));
+    expect(warning).toBeDefined();
+    expect(warning).toContain("cannot be evaluated in this scan");
+    expect(warning).toContain("intentionally absent");
+    expect(stale.stderr).toContain(warning!);
+    const dom = new JSDOM(renderHtmlFogMap(report));
+    try {
+      expect([...dom.window.document.querySelectorAll(".report-warning")].map(el => el.textContent)).toContain(warning);
+    } finally {
+      dom.window.close();
+    }
+    expect(stale.stderr).not.toContain('module "service" has no assigned');
+    expect(stale.stderr).not.toContain('module "db" has no assigned');
+
+    await write(root, config, JSON.stringify({
+      ...forbidDb, modules: { ...forbidDb.modules, routes: ["src/handlers/**"] },
+    }));
+    const corrected = await cli(root, ...args);
+    expect(corrected.code).toBe(1);
+    expect(corrected.stderr).not.toContain("no assigned production source files");
+
+    await write(root, "src/handlers/read.ts", "export const read = () => 2;\n");
+    const removed = await cli(root, ...args);
+    expect(removed.code).toBe(0);
+    expect(removed.stderr).not.toContain("no assigned production source files");
+  });
+
+  it("uses effective module assignments rather than raw glob matches", async () => {
+    const root = await fixture();
+    await write(root, "src/db/store.ts", "export function load() { return 2; }\n");
+    await write(root, "src/routes/read.ts", "export { load } from '../db/store.js';\n");
+    await write(root, "src/optional/only.test.ts", "export const test = 1;\n");
+    await write(root, "src/optional/ignored.ts", "export const ignored = 1;\n");
+    await write(root, ".gitignore", "src/optional/ignored.ts\n");
+    await write(root, ".codefog/architecture.json", JSON.stringify({
+      modules: {
+        // "first" shadows the routes glob. The db fallback still has the exact
+        // declared module name even though its explicit glob matches nothing.
+        first: ["src/routes/**"],
+        routes: ["src/routes/**"],
+        "src/db": ["somewhere-else/**"],
+        optional: ["src/optional/**"],
+        unused: ["nothing/**"],
+      },
+      rules: [
+        { from: "routes", to: "src/db", effect: "forbid", because: "Use service." },
+        { from: "optional", to: "src/db", effect: "allow", because: "Optional module." },
+        { from: "routes", to: "optional", effect: "forbid", because: "No coupling." },
+      ],
+    }));
+    const result = await cli(root, "--json", "--fail-on", "arch-violation");
+    expect(result.code).toBe(0);
+    const report = JSON.parse(result.stdout) as Awaited<ReturnType<typeof analyzeRepository>>;
+    expect(report.architecture?.modules).toEqual(["first", "src/db"]);
+    const warnings = report.warnings!.filter(w => w.includes("no assigned production source files"));
+    expect(warnings).toEqual([
+      expect.stringContaining('module "optional"'),
+      expect.stringContaining('module "routes"'),
+    ]);
+    expect(result.stderr).not.toContain('module "src/db" has no assigned');
+    expect(result.stderr).not.toContain('module "unused" has no assigned');
+  });
+
   it("requires the original explicit contract in a copied architecture task", async () => {
     const root = await fixture();
     const configPath = "governance/service-arch.json";

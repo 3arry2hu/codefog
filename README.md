@@ -340,6 +340,8 @@ Commit `.codefog/architecture.json` to enable the checks in scans and `verify`. 
 
 Paths and globs are relative to the repository root. The first matching module group wins. Unmatched files use the directory layout. Rules apply to edges between modules, with the last rule for a module pair taking precedence. To exempt existing debt, copy a violation's `baselineKey` from the JSON report into `baseline`.
 
+Scans warn if a declared module referenced by a rule has no effectively assigned production source files. Check stale globs after file moves, first-match precedence, and scan scope, or confirm intentional absence. A warning is not a violation and does not affect exit codes or evidence scores.
+
 ```bash
 npx @barryzhu/codefog --fail-on returned,arch-violation
 npx @barryzhu/codefog --diff origin/main --pr-comment .codefog --fail-on regression
