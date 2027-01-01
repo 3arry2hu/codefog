@@ -21,6 +21,8 @@ export interface RepoTestAstResult {
   /** Keyed by `${normalizedFilePath}::${symbol}` and fallback `*::${symbol}` */
   byFileAndSymbol: Map<string, FunctionAstEvidence>;
   bySymbol: Map<string, FunctionAstEvidence>;
+  /** TS/JS definitions with the same symbol in different source files need file-scoped evidence. */
+  ambiguousTsKeys: Set<string>;
 }
 
 async function scanRepoFiles(
@@ -58,6 +60,7 @@ export async function analyzeTestAstEvidence(rootDir: string): Promise<RepoTestA
 
   // Build static call graph across source files and propagate test & assertion evidence
   const callGraph = new Map<string, Set<string>>();
+  const tsDefinitionKeysBySymbol = new Map<string, Set<string>>();
 
   for (const adapter of LANGUAGE_ADAPTERS) {
     const langSourceFiles = sourceFiles.filter((f) => getLanguageAdapter(f) === adapter);
@@ -75,10 +78,21 @@ export async function analyzeTestAstEvidence(rootDir: string): Promise<RepoTestA
       for (const tf of ev.testFiles) target.testFiles.add(tf);
     }
     for (const [callerKey, edges] of evidence.callGraphEdges.entries()) {
+      if (adapter.id === "ts") {
+        const symbol = callerKey.slice(callerKey.indexOf("::") + 2);
+        const keys = tsDefinitionKeysBySymbol.get(symbol) ?? new Set<string>();
+        keys.add(callerKey);
+        tsDefinitionKeysBySymbol.set(symbol, keys);
+      }
       const existing = callGraph.get(callerKey) ?? new Set<string>();
       for (const edge of edges) existing.add(edge);
       callGraph.set(callerKey, existing);
     }
+  }
+
+  const ambiguousTsKeys = new Set<string>();
+  for (const keys of tsDefinitionKeysBySymbol.values()) {
+    if (keys.size > 1) for (const key of keys) ambiguousTsKeys.add(key);
   }
 
   // Fixed-point propagation along callGraph edges
@@ -91,8 +105,9 @@ export async function analyzeTestAstEvidence(rootDir: string): Promise<RepoTestA
       const [callerStem, callerSym] = callerKey.split("::");
       const callerEv =
         internalMap.get(callerKey) ??
-        internalMap.get(`*::${callerSym}`) ??
-        (callerSym ? bySymbolInternal.get(callerSym) : undefined);
+        (ambiguousTsKeys.has(callerKey) ? undefined :
+          internalMap.get(`*::${callerSym}`) ??
+          (callerSym ? bySymbolInternal.get(callerSym) : undefined));
 
       if (!callerEv || callerEv.executedBlocks.size === 0) continue;
 
@@ -169,6 +184,7 @@ export async function analyzeTestAstEvidence(rootDir: string): Promise<RepoTestA
     testFileCount: testFiles.length + inlineTestCount,
     byFileAndSymbol,
     bySymbol,
+    ambiguousTsKeys,
   };
 }
 
@@ -180,8 +196,9 @@ export function lookupFunctionAstEvidence(
   const stem = stripCodeExtension(toPosix(sourceFileRel));
   return (
     astResult.byFileAndSymbol.get(`${stem}::${symbol}`) ??
-    astResult.byFileAndSymbol.get(`*::${symbol}`) ??
-    astResult.bySymbol.get(symbol)
+    (astResult.ambiguousTsKeys.has(`${stem}::${symbol}`) ? undefined :
+      astResult.byFileAndSymbol.get(`*::${symbol}`) ??
+      astResult.bySymbol.get(symbol))
   );
 }
 
