@@ -127,8 +127,13 @@ describe("Ticket 27: Executable docs — Rust code block execution evidence (--r
         c.rawText.includes('println!("{}", calculate_fee(100))'),
       );
 
-      expect(assertedBlock?.state).toBe("verified");
-      expect(printlnBlock?.state).toBe("weak-evidence");
+      // Keep both runner observations in the first failing assertion: they may
+      // distinguish a shared toolchain failure from a block-specific failure.
+      const diagnostics = codeClaims.map((c) =>
+        `${c.file}:${c.startLine} ${c.state}: ${c.executionOutput ?? "no execution output"}`,
+      ).join("\n");
+      expect(assertedBlock?.state, diagnostics).toBe("verified");
+      expect(printlnBlock?.state, diagnostics).toBe("weak-evidence");
 
       // 1 verified (+1.0) + 1 weak-evidence (+0.4) = 1.4 / 2 = 0.7 -> 70
       expect(report.summary.docTrustScore).toBe(70);
